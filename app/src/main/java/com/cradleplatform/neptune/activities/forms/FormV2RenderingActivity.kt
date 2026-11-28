@@ -160,6 +160,10 @@ class FormV2RenderingActivity : AppCompatActivity() {
             isEnabled = viewModel.canSubmit && !isLeavingForm &&
                 viewModel.draftSaveState.value != FormV2DraftSaveState.Saving
         }
+        menu.findItem(R.id.formUpdate)?.apply {
+            isVisible = viewModel.isEditingSubmission
+            isEnabled = viewModel.canSubmit && !isLeavingForm
+        }
         menu.findItem(R.id.formDelete)?.apply {
             isVisible = viewModel.hasSavedDraft
             isEnabled = viewModel.canDeleteDraft && !isLeavingForm
@@ -174,6 +178,10 @@ class FormV2RenderingActivity : AppCompatActivity() {
         }
         R.id.formSubmit -> {
             if (viewModel.canSubmit && !isLeavingForm) showFormSubmissionModeDialog()
+            true
+        }
+        R.id.formUpdate -> {
+            if (viewModel.canSubmit && !isLeavingForm) submitForm()
             true
         }
         R.id.formDelete -> {
@@ -363,8 +371,18 @@ class FormV2RenderingActivity : AppCompatActivity() {
         updateSubmissionControls()
         if (state == FormV2SubmissionState.Submitted && !isLeavingForm) {
             isLeavingForm = true
-            Toast.makeText(this, R.string.form_submission_success, Toast.LENGTH_LONG).show()
-            returnToPatientProfile()
+            val successMessage = if (viewModel.isEditingSubmission) {
+                R.string.form_v2_update_success
+            } else {
+                R.string.form_submission_success
+            }
+            Toast.makeText(this, successMessage, Toast.LENGTH_LONG).show()
+            if (viewModel.isEditingSubmission) {
+                setResult(RESULT_OK)
+                finish()
+            } else {
+                returnToPatientProfile()
+            }
         }
     }
 

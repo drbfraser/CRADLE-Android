@@ -838,6 +838,8 @@
     <string name="form_submission_saved_draft_success">Form saved as draft. You can submit it later.</string>
     <string name="form_submitting">Submitting form\u2026</string>
     <string name="form_v2_submit">Submit form</string>
+    <string name="form_v2_update_submission">Update Form</string>
+    <string name="form_v2_update_success">Form updated successfully</string>
     <string name="form_v2_save_and_send_later">SAVE AND SEND LATER</string>
     <string name="form_v2_sms_not_available">SMS submission is not available for Forms V2 yet.</string>
     <string name="form_v2_delete_title">Delete Form</string>

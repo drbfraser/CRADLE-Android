@@ -138,8 +138,12 @@ class FormV2RenderingViewModel @Inject constructor(
             _state.value is FormV2RenderingState.Success
 
     val canSubmit: Boolean
-        get() = canSaveDraft &&
+        get() = (canSaveDraft || canUpdateSubmission) &&
             _submissionState.value != FormV2SubmissionState.Submitting
+
+    private val canUpdateSubmission: Boolean
+        get() = isEditingSubmission && !hasFinishedForm &&
+            _state.value is FormV2RenderingState.Success && editingSubmission != null
 
     val canEditAnswers: Boolean
         get() = !hasFinishedForm && _draftDeleteState.value != FormV2DraftDeleteState.Deleting &&
@@ -310,6 +314,10 @@ class FormV2RenderingViewModel @Inject constructor(
 
     /** Validates the current answers, saves a local draft, and submits the form. */
     fun submitForm() {
+        if (isEditingSubmission) {
+            updateSubmittedForm()
+            return
+        }
         if (!canSubmit) return
         _submissionConflict.value = null
         val patient = patientId?.takeIf { it.isNotBlank() } ?: return
@@ -399,6 +407,62 @@ class FormV2RenderingViewModel @Inject constructor(
                 null
             }
         }
+
+    /** Replaces an existing submitted form with the revision loaded alongside its answers. */
+    private fun updateSubmittedForm() {
+        if (!canSubmit) return
+        val existing = editingSubmission ?: return
+        val template = loadedTemplate ?: return
+        val answers = validateAnswers(template, answerState.toFormAnswers(), TimeZone.getDefault()) ?: return
+        val expectedRevision = existing.revision ?: return
+        _submissionState.value = FormV2SubmissionState.Submitting
+        viewModelScope.launch {
+            try {
+                val request = CreateFormSubmissionRequestV2(
+                    id = existing.id,
+                    formTemplateId = existing.formTemplateId,
+                    patientId = existing.patientId,
+                    lang = existing.lang,
+                    answers = answers
+                )
+                val replacement = ReplaceFormRequestBodyV2(
+                    expectedRevision = expectedRevision,
+                    answers = answers.map { ReplacementFormAnswerV2(it.questionId, it.answer) }
+                )
+                when (val result = restApi.putFormSubmissionV2(requireNotNull(existing.id), replacement)) {
+                    is NetworkResult.Success -> {
+                        require(result.value.id == existing.id &&
+                            result.value.patientId == existing.patientId &&
+                            result.value.formTemplateId == existing.formTemplateId &&
+                            !result.value.archived &&
+                            (result.value.revision ?: 0) > expectedRevision) {
+                            "Unexpected V2 update response"
+                        }
+                        submissionManager.cacheSubmittedForm(result.value, request, template)
+                        hasSubmitted = true
+                        _submissionState.value = FormV2SubmissionState.Submitted
+                    }
+                    is NetworkResult.Failure -> _submissionState.value = FormV2SubmissionState.Error(
+                        if (result.statusCode == HTTP_CONFLICT) {
+                            "This form changed on the server. Your edits were not saved."
+                        } else {
+                            "Server error (${result.statusCode})"
+                        }
+                    )
+                    is NetworkResult.NetworkException -> _submissionState.value = FormV2SubmissionState.Error(
+                        result.cause.message ?: "Network error"
+                    )
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                Log.e(javaClass.simpleName, "Failed to update submitted V2 form", exception)
+                _submissionState.value = FormV2SubmissionState.Error(
+                    "Unable to update form. Your edits were not saved."
+                )
+            }
+        }
+    }
 
     /** False permits a fresh POST only after a preflight GET explicitly returns 404. */
     private suspend fun verifyExistingSubmission(

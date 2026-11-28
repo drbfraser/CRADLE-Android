@@ -103,9 +103,8 @@ internal class FormV2RenderingViewModelTest {
             assertTrue(viewModel.hasUnsavedChanges)
             assertFalse(viewModel.canSaveDraft)
             assertFalse(viewModel.canDeleteDraft)
-            assertFalse(viewModel.canSubmit)
+            assertTrue(viewModel.canSubmit)
             viewModel.saveDraft()
-            viewModel.submitForm()
             runCurrent()
             coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
             coVerify(exactly = 0) { draftDao.upsert(any()) }
@@ -119,6 +118,57 @@ internal class FormV2RenderingViewModelTest {
         assertTrue(viewModel.state.value is FormV2RenderingState.Error)
         assertFalse(viewModel.canSaveDraft)
         coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+    }
+
+    @Test
+    fun `editing validates then replaces answers using the loaded revision`() = runTest(testDispatcher) {
+        val existing = editableSubmission()
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(existing, 200)
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns NetworkResult.Success(
+            submission().copy(revision = 4), 200
+        )
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+
+        viewModel.submitForm()
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+        coVerify {
+            restApi.putFormSubmissionV2("submission-1", match {
+                it.expectedRevision == 3L && it.answers.single().answer.textAnswer == "Changed"
+            })
+        }
+        coVerify {
+            submissionManager.cacheSubmittedForm(submission().copy(revision = 4), match {
+                it.id == "submission-1" && it.answers.single().answer.textAnswer == "Changed"
+            }, any())
+        }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `editing preserves answers after a revision conflict`() = runTest(testDispatcher) {
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(
+            editableSubmission(), 200
+        )
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns NetworkResult.Failure(ByteArray(0), 409)
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+
+        viewModel.submitForm()
+        runCurrent()
+
+        assertEquals(
+            FormV2SubmissionState.Error("This form changed on the server. Your edits were not saved."),
+            viewModel.submissionState.value
+        )
+        assertEquals("Changed", viewModel.answerState.getAnswer("q1")?.textAnswer)
+        assertTrue(viewModel.canSubmit)
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
     }
 
     @Test
@@ -909,5 +959,13 @@ internal class FormV2RenderingViewModelTest {
         lastEdited = 0,
         lang = "English",
         archived = false,
+    )
+
+    private fun editableSubmission() = com.cradleplatform.neptune.model.FormSubmissionWithAnswersV2(
+        "submission-1", "template-1", "patient-1", 1, 100, 100, "English", false,
+        listOf(com.cradleplatform.neptune.model.AnswerWithQuestionV2(
+            "answer-1", "q1", "submission-1", AnswerV2.createTextAnswer("Existing"),
+            QuestionTypeEnum.STRING, "Symptoms", emptyList(), 0
+        )), 3
     )
 }

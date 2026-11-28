@@ -93,9 +93,18 @@ class FormSubmissionDetailV2Activity : AppCompatActivity() {
         if (item.itemId != R.id.formEdit) return super.onOptionsItemSelected(item)
         val form = (viewModel.state.value as? FormSubmissionDetailV2State.Success)?.submission
         if (form?.id != null && !form.archived) {
-            startActivity(FormV2RenderingActivity.makeEditIntent(this, form.formTemplateId, form.patientId, form.id))
+            startActivityForResult(
+                FormV2RenderingActivity.makeEditIntent(this, form.formTemplateId, form.patientId, form.id),
+                EDIT_SUBMISSION_REQUEST_CODE
+            )
         }
         return true
+    }
+
+    @Deprecated("Replaced by the Activity Result API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == EDIT_SUBMISSION_REQUEST_CODE && resultCode == RESULT_OK) viewModel.loadForm()
     }
 
     private fun renderForm(state: FormSubmissionDetailV2State.Success) {
@@ -202,6 +211,8 @@ class FormSubmissionDetailV2Activity : AppCompatActivity() {
     }
 
     companion object {
+        private const val EDIT_SUBMISSION_REQUEST_CODE = 1
+
         fun makeIntent(context: Context, submissionId: String, patientId: String): Intent =
             Intent(context, FormSubmissionDetailV2Activity::class.java).apply {
                 putExtra(FormSubmissionDetailV2ViewModel.EXTRA_SUBMISSION_ID, submissionId)
