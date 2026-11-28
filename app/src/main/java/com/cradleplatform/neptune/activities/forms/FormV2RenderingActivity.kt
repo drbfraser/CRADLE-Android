@@ -36,6 +36,7 @@ import com.cradleplatform.neptune.model.AnswerV2
 import com.cradleplatform.neptune.model.FormTemplateQuestionV2
 import com.cradleplatform.neptune.model.QuestionTypeEnum
 import com.cradleplatform.neptune.model.getTranslation
+import com.cradleplatform.neptune.utilities.DateUtil
 import com.cradleplatform.neptune.utilities.connectivity.api24.ConnectivityOptions
 import com.cradleplatform.neptune.utilities.connectivity.api24.NetworkStateManager
 import com.cradleplatform.neptune.viewmodel.forms.FormTemplateDetailV2ViewModel
@@ -53,6 +54,7 @@ import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.Locale
 import javax.inject.Inject
+import org.threeten.bp.format.DateTimeFormatter
 
 /**
  * Renders V2 answers, saves local drafts, and submits validated forms over HTTP.
@@ -94,7 +96,12 @@ class FormV2RenderingActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_form_v2_rendering)
-        supportActionBar?.title = getString(R.string.create_new_form)
+        supportActionBar?.title = getString(
+            if (viewModel.isEditingSubmission) R.string.form_v2_edit_submission else R.string.create_new_form
+        )
+        if (viewModel.isEditingSubmission) {
+            supportActionBar?.subtitle = getString(R.string.form_v2_edit_submission)
+        }
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         onBackPressedDispatcher.addCallback(this, formBackCallback)
 
@@ -149,7 +156,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
         val patientId = intent.getStringExtra(FormTemplateListV2Activity.EXTRA_PATIENT_ID)
         menu.findItem(R.id.formSubmit)?.apply {
-            isVisible = !patientId.isNullOrBlank()
+            isVisible = !patientId.isNullOrBlank() && !viewModel.isEditingSubmission
             isEnabled = viewModel.canSubmit && !isLeavingForm &&
                 viewModel.draftSaveState.value != FormV2DraftSaveState.Saving
         }
@@ -608,8 +615,12 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
     private fun makeDateInput(question: FormTemplateQuestionV2): Button {
         val button = Button(this).apply {
-            text = viewModel.answerState.getAnswer(question.id)?.dateAnswer
-                ?: getString(R.string.form_v2_rendering_date_hint)
+            val raw = viewModel.answerState.getAnswer(question.id)?.dateAnswer
+            val seconds = raw?.toLongOrNull()
+            val pattern = if (question.questionType == QuestionTypeEnum.DATE) "yyyy-MM-dd" else "yyyy-MM-dd HH:mm:ss"
+            text = seconds?.let {
+                DateUtil.getZoneTimeFromLong(it)?.format(DateTimeFormatter.ofPattern(pattern))
+            } ?: raw ?: getString(R.string.form_v2_rendering_date_hint)
         }
         button.setOnClickListener {
             val now = Calendar.getInstance()
@@ -723,6 +734,10 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_LANGUAGE = "form_v2_language"
+        const val EXTRA_EDIT_SUBMISSION_ID = "form_v2_edit_submission_id"
+
+        fun makeEditIntent(context: Context, templateId: String, patientId: String, submissionId: String): Intent =
+            makeIntent(context, templateId, patientId).putExtra(EXTRA_EDIT_SUBMISSION_ID, submissionId)
 
         fun makeIntent(
             context: Context,

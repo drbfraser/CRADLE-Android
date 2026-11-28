@@ -81,6 +81,47 @@ internal class FormV2RenderingViewModelTest {
     }
 
     @Test
+    fun `editing loads server answers and language without reading or writing the new form draft`() =
+        runTest(testDispatcher) {
+            val serverAnswer = com.cradleplatform.neptune.model.AnswerWithQuestionV2(
+                "a1", "q1", "submission-1", AnswerV2.createTextAnswer("Existing answer"),
+                QuestionTypeEnum.STRING, "Symptoms", emptyList(), 0
+            )
+            val record = com.cradleplatform.neptune.model.FormSubmissionWithAnswersV2(
+                "submission-1", "template-1", "patient-1", 1, 100, 100, "French", false,
+                listOf(serverAnswer), 3
+            )
+            coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(record, 200)
+            val viewModel = createViewModel(language = "English", editingSubmissionId = "submission-1")
+            runCurrent()
+            assertEquals(FormV2RenderingState.Success(template()), viewModel.state.value)
+            assertEquals("French", viewModel.language)
+            assertEquals(serverAnswer.answer, viewModel.answerState.getAnswer("q1"))
+            assertEquals(record, viewModel.editingSubmission)
+            assertFalse(viewModel.hasUnsavedChanges)
+            viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            assertTrue(viewModel.hasUnsavedChanges)
+            assertFalse(viewModel.canSaveDraft)
+            assertFalse(viewModel.canDeleteDraft)
+            assertFalse(viewModel.canSubmit)
+            viewModel.saveDraft()
+            viewModel.submitForm()
+            runCurrent()
+            coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+            coVerify(exactly = 0) { draftDao.upsert(any()) }
+            coVerify(exactly = 0) { restApi.postFormSubmissionV2(any()) }
+        }
+
+    @Test
+    fun `failed edit loading never falls back to a new form draft`() = runTest(testDispatcher) {
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        assertTrue(viewModel.state.value is FormV2RenderingState.Error)
+        assertFalse(viewModel.canSaveDraft)
+        coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+    }
+
+    @Test
     fun `save reports success only after the write completes and captures answers at the request`() =
         runTest(testDispatcher) {
             val writeCompleted = CompletableDeferred<Unit>()
@@ -815,7 +856,8 @@ internal class FormV2RenderingViewModelTest {
 
     private fun createViewModel(
         patientId: String? = "patient-1",
-        language: String? = null
+        language: String? = null,
+        editingSubmissionId: String? = null
     ) = FormV2RenderingViewModel(
         restApi,
         draftDao,
@@ -825,6 +867,7 @@ internal class FormV2RenderingViewModelTest {
             FormTemplateDetailV2ViewModel.EXTRA_TEMPLATE_ID to "template-1",
             FormTemplateListV2Activity.EXTRA_PATIENT_ID to patientId,
             FormV2RenderingActivity.EXTRA_LANGUAGE to language,
+            FormV2RenderingActivity.EXTRA_EDIT_SUBMISSION_ID to editingSubmissionId,
         )),
     )
 

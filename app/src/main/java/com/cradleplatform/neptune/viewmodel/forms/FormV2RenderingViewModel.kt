@@ -90,6 +90,10 @@ class FormV2RenderingViewModel @Inject constructor(
     }
 
     private val patientId: String? = savedStateHandle[FormTemplateListV2Activity.EXTRA_PATIENT_ID]
+    private val editingSubmissionId: String? = savedStateHandle[FormV2RenderingActivity.EXTRA_EDIT_SUBMISSION_ID]
+    val isEditingSubmission: Boolean get() = editingSubmissionId != null
+    var editingSubmission: FormSubmissionWithAnswersV2? = null
+        private set
     private val requestedLanguage: String? = savedStateHandle.get<String>(FormV2RenderingActivity.EXTRA_LANGUAGE)
         ?.takeIf { it.isNotBlank() }
     private var selectedLanguage: String = requestedLanguage ?: "English"
@@ -128,7 +132,8 @@ class FormV2RenderingViewModel @Inject constructor(
                 selectedLanguage != savedLanguage)
 
     val canSaveDraft: Boolean
-        get() = !hasFinishedForm && _draftDeleteState.value != FormV2DraftDeleteState.Deleting &&
+        get() = !isEditingSubmission && !hasFinishedForm &&
+            _draftDeleteState.value != FormV2DraftDeleteState.Deleting &&
             !patientId.isNullOrBlank() &&
             _state.value is FormV2RenderingState.Success
 
@@ -144,7 +149,39 @@ class FormV2RenderingViewModel @Inject constructor(
         get() = hasSavedDraft && canSubmit && _draftSaveState.value != FormV2DraftSaveState.Saving
 
     init {
-        loadTemplate()
+        if (isEditingSubmission) loadSubmissionForEditing() else loadTemplate()
+    }
+
+    private fun loadSubmissionForEditing() {
+        viewModelScope.launch {
+            _state.value = try {
+                // Editing starts from fresh server answers and their matching revision, not a new-form draft.
+                val result = restApi.getFormSubmissionV2(requireNotNull(editingSubmissionId))
+                require(result is NetworkResult.Success) { "Unable to load this form for editing. Please try again." }
+                val submission = result.value
+                require(submission.id == editingSubmissionId && submission.patientId == patientId &&
+                    submission.formTemplateId == formTemplateId && !submission.archived &&
+                    submission.revision != null && submission.revision > 0) { "This form cannot be edited." }
+                val templateResult = formTemplateManager.getTemplate(submission.formTemplateId)
+                require(templateResult is NetworkResult.Success && templateResult.value.id == formTemplateId) {
+                    "Unable to load the form template."
+                }
+                val answers = requireNotNull(submission.answers).map {
+                    FormAnswerV2(questionId = it.questionId, answer = it.answer)
+                }
+                answerState.replaceAnswers(answers)
+                selectedLanguage = submission.lang
+                savedLanguage = submission.lang
+                savedAnswers = answers.associate { it.questionId to it.answer }
+                editingSubmission = submission
+                loadedTemplate = templateResult.value
+                FormV2RenderingState.Success(templateResult.value)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                FormV2RenderingState.Error(exception.message ?: "Unable to load this form for editing.")
+            }
+        }
     }
 
     private fun loadTemplate() {
