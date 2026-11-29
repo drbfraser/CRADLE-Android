@@ -95,7 +95,10 @@ internal class RestApiSmsV2Test {
     @Test
     fun `missing relay number fails before registration`() = runBlocking {
         every { preferences.getString(UserViewModel.RELAY_PHONE_NUMBER, null) } returns null
-        assertTrue(api.postFormSubmissionV2(request, Protocol.SMS) is NetworkResult.NetworkException)
+        val result = api.postFormSubmissionV2(request, Protocol.SMS)
+        assertTrue(result is NetworkResult.NetworkException)
+        val cause = (result as NetworkResult.NetworkException).cause
+        assertEquals(SmsSetupException.Reason.MISSING_RELAY, (cause as SmsSetupException).reason)
         verify(exactly = 0) { receiver.register() }
     }
     @Test
@@ -117,7 +120,10 @@ internal class RestApiSmsV2Test {
     @Test
     fun `denied permission fails before registration`() = runBlocking {
         every { context.checkPermission(any(), any(), any()) } returns PackageManager.PERMISSION_DENIED
-        assertTrue(api.postFormSubmissionV2(request, Protocol.SMS) is NetworkResult.NetworkException)
+        val result = api.postFormSubmissionV2(request, Protocol.SMS)
+        assertTrue(result is NetworkResult.NetworkException)
+        val cause = (result as NetworkResult.NetworkException).cause
+        assertEquals(SmsSetupException.Reason.MISSING_PERMISSION, (cause as SmsSetupException).reason)
         verify(exactly = 0) { receiver.register() }
     }
 

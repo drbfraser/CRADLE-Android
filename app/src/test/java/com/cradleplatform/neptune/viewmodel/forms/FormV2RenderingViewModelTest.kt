@@ -8,6 +8,8 @@ import com.cradleplatform.neptune.database.daos.FormTemplateV2Dao
 import com.cradleplatform.neptune.manager.FormTemplateV2Manager
 import com.cradleplatform.neptune.manager.FormSubmissionV2Manager
 import com.cradleplatform.neptune.model.FormTemplateV2Entity
+import com.cradleplatform.neptune.http_sms_service.http.SMSTimeoutException
+import com.cradleplatform.neptune.http_sms_service.http.SmsSetupException
 import com.cradleplatform.neptune.http_sms_service.http.NetworkResult
 import com.cradleplatform.neptune.http_sms_service.http.RestApi
 import com.cradleplatform.neptune.model.AnswerV2
@@ -672,6 +674,34 @@ internal class FormV2RenderingViewModelTest {
         assertTrue(viewModel.canEditAnswers)
         assertTrue(viewModel.canSubmit)
         coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `SMS setup failures and timeout retain drafts and report actionable errors`() = runTest(testDispatcher) {
+        val failures = listOf(
+            SmsSetupException(
+                SmsSetupException.Reason.MISSING_RELAY
+            ) to FormV2SubmissionErrorType.SMS_RELAY_MISSING,
+            SmsSetupException(
+                SmsSetupException.Reason.MISSING_PERMISSION
+            ) to FormV2SubmissionErrorType.SMS_PERMISSION_MISSING,
+            SMSTimeoutException("Timeout") to
+                FormV2SubmissionErrorType.SMS_TIMEOUT
+        )
+        for ((cause, expected) in failures) {
+            coEvery { restApi.postFormSubmissionV2(any(), Protocol.SMS) } throws cause
+            val viewModel = createViewModel()
+            runCurrent()
+            viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Headache"))
+
+            viewModel.submitForm(Protocol.SMS)
+            runCurrent()
+
+            assertEquals(expected, viewModel.submissionErrors.first(), viewModel.submissionState.value.toString())
+            assertTrue(viewModel.canSaveDraft)
+            assertTrue(viewModel.canSubmit)
+            coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+        }
     }
 
     @Test

@@ -257,6 +257,9 @@ class FormV2RenderingActivity : AppCompatActivity() {
         val messageRes = when (errorType) {
             FormV2SubmissionErrorType.SERVER_ERROR -> R.string.form_submission_server_error_message
             FormV2SubmissionErrorType.NETWORK_ERROR -> R.string.form_submission_network_error_message
+            FormV2SubmissionErrorType.SMS_RELAY_MISSING -> R.string.form_v2_sms_relay_missing
+            FormV2SubmissionErrorType.SMS_PERMISSION_MISSING -> R.string.form_v2_sms_permission_missing
+            FormV2SubmissionErrorType.SMS_TIMEOUT -> R.string.form_v2_sms_timeout
             FormV2SubmissionErrorType.AUTH_ERROR -> R.string.form_submission_auth_error_message
             FormV2SubmissionErrorType.PERMISSION_ERROR -> R.string.form_v2_submission_permission_error_message
         }
@@ -265,7 +268,8 @@ class FormV2RenderingActivity : AppCompatActivity() {
             .setIcon(R.drawable.ic_baseline_warning_24)
             .setMessage(messageRes)
         if (errorType == FormV2SubmissionErrorType.SERVER_ERROR ||
-            errorType == FormV2SubmissionErrorType.NETWORK_ERROR
+            errorType == FormV2SubmissionErrorType.NETWORK_ERROR ||
+            errorType == FormV2SubmissionErrorType.SMS_TIMEOUT
         ) {
             builder.setPositiveButton(R.string.form_submission_retry) { _, _ -> submitForm() }
         }

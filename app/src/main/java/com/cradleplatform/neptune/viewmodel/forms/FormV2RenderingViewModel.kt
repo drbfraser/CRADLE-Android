@@ -8,6 +8,8 @@ import com.cradleplatform.neptune.activities.forms.FormTemplateListV2Activity
 import com.cradleplatform.neptune.activities.forms.FormV2RenderingActivity
 import com.cradleplatform.neptune.database.daos.FormV2DraftDao
 import com.cradleplatform.neptune.http_sms_service.http.NetworkResult
+import com.cradleplatform.neptune.http_sms_service.http.SMSTimeoutException
+import com.cradleplatform.neptune.http_sms_service.http.SmsSetupException
 import com.cradleplatform.neptune.http_sms_service.http.RestApi
 import com.cradleplatform.neptune.manager.FormSubmissionV2Manager
 import com.cradleplatform.neptune.manager.FormTemplateV2Manager
@@ -341,13 +343,13 @@ class FormV2RenderingViewModel @Inject constructor(
                         }
                     }
                     is NetworkResult.NetworkException -> reportSubmissionError(
-                        result.cause.message ?: "Network error", FormV2SubmissionErrorType.NETWORK_ERROR
+                        result.cause.message ?: "Network error", networkErrorType(result.cause)
                     )
                 }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: IOException) {
-                reportSubmissionError(exception.message ?: "Network error", FormV2SubmissionErrorType.NETWORK_ERROR)
+                reportSubmissionError(exception.message ?: "Network error", networkErrorType(exception))
             } catch (exception: Exception) {
                 Log.e(javaClass.simpleName, "Failed to submit V2 form", exception)
                 reportSubmissionError(
@@ -448,7 +450,11 @@ class FormV2RenderingViewModel @Inject constructor(
                     requireNotNull(conflict.server.revision),
                     answers.map { ReplacementFormAnswerV2(it.questionId, it.answer) }
                 )
-                when (val result = restApi.putFormSubmissionV2(requireNotNull(request.id), replacement, lastSubmissionProtocol)) {
+                when (val result = restApi.putFormSubmissionV2(
+                    requireNotNull(request.id),
+                    replacement,
+                    lastSubmissionProtocol
+                )) {
                     is NetworkResult.Success -> {
                         require(FormV2SubmissionComparison.matchesIdentity(request, conflict.server) &&
                             result.value.id == request.id && result.value.patientId == request.patientId &&
@@ -471,7 +477,7 @@ class FormV2RenderingViewModel @Inject constructor(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: IOException) {
-                reportSubmissionError(exception.message ?: "Network error", FormV2SubmissionErrorType.NETWORK_ERROR)
+                reportSubmissionError(exception.message ?: "Network error", networkErrorType(exception))
             } catch (exception: Exception) {
                 Log.e(javaClass.simpleName, "Failed to update V2 form", exception)
                 reportSubmissionError("Unable to complete the update. Your draft was kept.",
@@ -528,6 +534,15 @@ class FormV2RenderingViewModel @Inject constructor(
         return languages.firstOrNull { it == language }
             ?: languages.firstOrNull { it.equals(language, ignoreCase = true) }
             ?: error("The selected language is no longer available for this form.")
+    }
+
+    private fun networkErrorType(cause: Exception): FormV2SubmissionErrorType = when (cause) {
+        is SmsSetupException -> when (cause.reason) {
+            SmsSetupException.Reason.MISSING_RELAY -> FormV2SubmissionErrorType.SMS_RELAY_MISSING
+            SmsSetupException.Reason.MISSING_PERMISSION -> FormV2SubmissionErrorType.SMS_PERMISSION_MISSING
+        }
+        is SMSTimeoutException -> FormV2SubmissionErrorType.SMS_TIMEOUT
+        else -> FormV2SubmissionErrorType.NETWORK_ERROR
     }
 
     private suspend fun reportHttpSubmissionError(statusCode: Int) {

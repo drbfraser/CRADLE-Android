@@ -1056,22 +1056,33 @@ class RestApi(
         body: ByteArray = "{}".toByteArray(),
         noinline decoder: (String) -> NetworkResult<T>
     ): NetworkResult<T> = withContext(IO) {
-            if (sharedPreferences.getString(UserViewModel.RELAY_PHONE_NUMBER, null).isNullOrBlank()) {
-                return@withContext NetworkResult.NetworkException(
-                    IOException("Configure the SMS relay phone number first.")
-                )
-            }
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) !=
-                PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) !=
-                PackageManager.PERMISSION_GRANTED) {
-                return@withContext NetworkResult.NetworkException(
-                    IOException("SMS sending and receiving permissions are required.")
-                )
-            }
-        withTimeoutOrNull(SMS_SUBMISSION_TIMEOUT_MS) {
+        val relayPhoneNumber = sharedPreferences.getString(
+            UserViewModel.RELAY_PHONE_NUMBER,
+            null
+        )
+        if (relayPhoneNumber.isNullOrBlank()) {
+            return@withContext NetworkResult.NetworkException(
+                SmsSetupException(SmsSetupException.Reason.MISSING_RELAY)
+            )
+        }
+        val canSendSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.SEND_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        val canReceiveSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECEIVE_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!canSendSms || !canReceiveSms) {
+            return@withContext NetworkResult.NetworkException(
+                SmsSetupException(SmsSetupException.Reason.MISSING_PERMISSION)
+            )
+        }
+        return@withContext withTimeoutOrNull(SMS_SUBMISSION_TIMEOUT_MS) {
             handleSmsRequest(method = method, url = url, body = body, responseDecoder = decoder)
-        } ?: NetworkResult.NetworkException(SMSTimeoutException("No confirmed SMS response. Your draft was kept."))
+        } ?: NetworkResult.NetworkException(
+            SMSTimeoutException("No confirmed SMS response. Your draft was kept.")
+        )
     }
 
     private inline fun <reified T> decodeFormV2SmsResponse(message: String): NetworkResult<T> = try {
@@ -1182,7 +1193,11 @@ class RestApi(
         val body = gson.toJson(request).toByteArray()
 
         if (protocol == Protocol.SMS) {
-            return@withContext requestFormV2BySms(Http.Method.PUT, urlManager.formsV2Submission(formSubmissionId), body) {
+            return@withContext requestFormV2BySms(
+                Http.Method.PUT,
+                urlManager.formsV2Submission(formSubmissionId),
+                body
+            ) {
                 decodeFormV2SmsResponse<FormSubmissionV2>(it)
             }
         }
