@@ -121,4 +121,36 @@ internal class RestApiSmsV2Test {
         verify(exactly = 0) { receiver.register() }
     }
 
+    @Test
+    fun `recovery GET uses SMS without HTTP and preserves not found`() = runBlocking {
+        every { urls.formsV2Submission("sub-1") } returns "https://example.test/api/forms/v2/submissions/sub-1"
+        every { sender.sendSmsMessage(false) } answers { respond(404) }
+        val result = withTimeout(5000) { api.getFormSubmissionV2("sub-1", Protocol.SMS) }
+        assertTrue(result is NetworkResult.Failure)
+        assertEquals(404, (result as NetworkResult.Failure).statusCode)
+        verify { processor.processRequestDataToJSON(Http.Method.GET, any(), any(), any()) }
+        confirmVerified(http)
+    }
+
+    @Test
+    fun `recovery GET decodes SMS record without HTTP`() = runBlocking {
+        every { urls.formsV2Submission("sub-1") } returns "https://example.test/api/forms/v2/submissions/sub-1"
+        every { sender.sendSmsMessage(false) } answers { respond(200) }
+        val result = withTimeout(5000) { api.getFormSubmissionV2("sub-1", Protocol.SMS) }
+        assertTrue(result is NetworkResult.Success)
+        assertEquals("sub-1", (result as NetworkResult.Success).value.id)
+        confirmVerified(http)
+    }
+
+    @Test
+    fun `conflict update uses SMS PUT without HTTP`() = runBlocking {
+        every { urls.formsV2Submission("sub-1") } returns "https://example.test/api/forms/v2/submissions/sub-1"
+        every { sender.sendSmsMessage(false) } answers { respond(200) }
+        val replacement = com.cradleplatform.neptune.model.ReplaceFormRequestBodyV2(1, emptyList())
+        val result = withTimeout(5000) { api.putFormSubmissionV2("sub-1", replacement, Protocol.SMS) }
+        assertTrue(result is NetworkResult.Success)
+        verify { processor.processRequestDataToJSON(Http.Method.PUT, any(), any(), any()) }
+        confirmVerified(http)
+    }
+
 }
