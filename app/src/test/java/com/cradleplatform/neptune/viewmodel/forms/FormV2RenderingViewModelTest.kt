@@ -6,6 +6,7 @@ import com.cradleplatform.neptune.activities.forms.FormV2RenderingActivity
 import com.cradleplatform.neptune.database.daos.FormV2DraftDao
 import com.cradleplatform.neptune.database.daos.FormTemplateV2Dao
 import com.cradleplatform.neptune.manager.FormTemplateV2Manager
+import com.cradleplatform.neptune.viewmodel.UserViewModel
 import com.cradleplatform.neptune.manager.FormSubmissionV2Manager
 import com.cradleplatform.neptune.model.FormTemplateV2Entity
 import com.cradleplatform.neptune.http_sms_service.http.SMSTimeoutException
@@ -24,6 +25,7 @@ import com.cradleplatform.neptune.model.FormV2Draft
 import com.cradleplatform.neptune.model.QuestionTypeEnum
 import com.cradleplatform.neptune.testutils.MockWebServerUtils
 import com.google.gson.Gson
+import io.mockk.every
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -689,8 +691,19 @@ internal class FormV2RenderingViewModelTest {
                 FormV2SubmissionErrorType.SMS_TIMEOUT
         )
         for ((cause, expected) in failures) {
-            coEvery { restApi.postFormSubmissionV2(any(), Protocol.SMS) } throws cause
-            val viewModel = createViewModel()
+            val context = mockk<android.content.Context>(relaxed = true)
+            val preferences = mockk<android.content.SharedPreferences>(relaxed = true)
+            every { preferences.getString(UserViewModel.RELAY_PHONE_NUMBER, null) } returns "+15555555555"
+            val urls = mockk<com.cradleplatform.neptune.manager.UrlManager>()
+            every { urls.formsV2Submissions } returns "https://example.test/api/forms/v2/submissions"
+            val reporter = mockk<com.cradleplatform.neptune.http_sms_service.sms.SmsStateReporter>(relaxed = true)
+            every { reporter.stateToCollect } returns mockk(relaxed = true)
+            val processor = mockk<com.cradleplatform.neptune.http_sms_service.sms.utils.SMSDataProcessor>()
+            // Exercise RestApi's real NetworkException return without MockK unboxing the value class.
+            every { processor.processRequestDataToJSON(any(), any(), any(), any()) } throws cause
+            val smsApi = RestApi(context, preferences, urls, mockk(), reporter,
+                mockk(relaxed = true), mockk(relaxed = true), processor)
+            val viewModel = createViewModel(submissionApi = smsApi)
             runCurrent()
             viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Headache"))
 
@@ -846,9 +859,10 @@ internal class FormV2RenderingViewModelTest {
 
     private fun createViewModel(
         patientId: String? = "patient-1",
-        language: String? = null
+        language: String? = null,
+        submissionApi: RestApi = restApi
     ) = FormV2RenderingViewModel(
-        restApi,
+        submissionApi,
         draftDao,
         FormTemplateV2Manager(restApi, templateDao),
         submissionManager,
