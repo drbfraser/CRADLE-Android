@@ -14,10 +14,23 @@ import java.util.TimeZone
 
 internal object FormV2ConflictMessage {
     fun build(context: Context, conflict: FormV2SubmissionConflict, template: FormTemplateV2): String {
-        val localAnswers = conflict.normalizedRequest.answers.associateBy { it.questionId }
-        val serverAnswers = conflict.server.answers.orEmpty().associateBy { it.questionId }
+        return build(
+            context, conflict.normalizedRequest, conflict.server, conflict.timeZoneId, template,
+            conflict.draftRequest.lang
+        )
+    }
+
+    fun build(
+        context: Context,
+        request: com.cradleplatform.neptune.model.CreateFormSubmissionRequestV2,
+        server: com.cradleplatform.neptune.model.FormSubmissionWithAnswersV2,
+        timeZoneId: String,
+        template: FormTemplateV2,
+        language: String = request.lang
+    ): String {
+        val localAnswers = request.answers.associateBy { it.questionId }
+        val serverAnswers = server.answers.orEmpty().associateBy { it.questionId }
         val questions = template.questions.orEmpty().associateBy { it.id }
-        val language = conflict.draftRequest.lang
         val differences = (localAnswers.keys + serverAnswers.keys).mapNotNull { id ->
             val local = localAnswers[id]?.answer
             val server = serverAnswers[id]?.answer
@@ -32,8 +45,8 @@ internal object FormV2ConflictMessage {
             val type = question?.questionType ?: serverAnswers[id]?.questionType
             context.getString(
                 R.string.form_v2_conflict_answer_pair, label,
-                format(context, server, options, type, conflict.timeZoneId),
-                format(context, local, options, type, conflict.timeZoneId)
+                format(context, server, options, type, timeZoneId),
+                format(context, local, options, type, timeZoneId)
             )
         }
         return context.getString(R.string.form_v2_conflict_message) + "\n\n" + differences.joinToString("\n\n")

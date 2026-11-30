@@ -112,6 +112,8 @@ class FormV2RenderingViewModel @Inject constructor(
     val submissionState: StateFlow<FormV2SubmissionState> = _submissionState.asStateFlow()
     private val _submissionConflict = MutableStateFlow<FormV2SubmissionConflict?>(null)
     val submissionConflict: StateFlow<FormV2SubmissionConflict?> = _submissionConflict.asStateFlow()
+    private val _editSubmissionConflict = MutableStateFlow<FormV2EditSubmissionConflict?>(null)
+    val editSubmissionConflict: StateFlow<FormV2EditSubmissionConflict?> = _editSubmissionConflict.asStateFlow()
     private val _submissionErrors = Channel<FormV2SubmissionErrorType>(Channel.BUFFERED)
     val submissionErrors = _submissionErrors.receiveAsFlow()
     private val draftSaveMutex = Mutex()
@@ -413,7 +415,9 @@ class FormV2RenderingViewModel @Inject constructor(
         if (!canSubmit) return
         val existing = editingSubmission ?: return
         val template = loadedTemplate ?: return
-        val answers = validateAnswers(template, answerState.toFormAnswers(), TimeZone.getDefault()) ?: return
+        val originalAnswers = answerState.toFormAnswers()
+        val timeZone = TimeZone.getDefault()
+        val answers = validateAnswers(template, originalAnswers, timeZone) ?: return
         val expectedRevision = existing.revision ?: return
         _submissionState.value = FormV2SubmissionState.Submitting
         viewModelScope.launch {
@@ -442,13 +446,13 @@ class FormV2RenderingViewModel @Inject constructor(
                         hasSubmitted = true
                         _submissionState.value = FormV2SubmissionState.Submitted
                     }
-                    is NetworkResult.Failure -> _submissionState.value = FormV2SubmissionState.Error(
+                    is NetworkResult.Failure -> {
                         if (result.statusCode == HTTP_CONFLICT) {
-                            "This form changed on the server. Your edits were not saved."
+                            recoverEditSubmissionUpdate(request, originalAnswers, template, timeZone)
                         } else {
-                            "Server error (${result.statusCode})"
+                            reportEditHttpError(result.statusCode)
                         }
-                    )
+                    }
                     is NetworkResult.NetworkException -> _submissionState.value = FormV2SubmissionState.Error(
                         result.cause.message ?: "Network error"
                     )
@@ -462,6 +466,140 @@ class FormV2RenderingViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    /** Re-reads a conflicting edit so a user can explicitly review the newer server revision. */
+    private suspend fun recoverEditSubmissionUpdate(
+        request: CreateFormSubmissionRequestV2,
+        originalAnswers: List<FormAnswerV2>,
+        template: FormTemplateV2,
+        timeZone: TimeZone
+    ) {
+        when (val result = restApi.getFormSubmissionV2(requireNotNull(request.id))) {
+            is NetworkResult.Success -> {
+                val server = result.value
+                when {
+                    server.archived -> {
+                        _submissionState.value = FormV2SubmissionState.Error(
+                            "This form has been archived and can no longer be updated."
+                        )
+                    }
+                    !FormV2SubmissionComparison.matchesIdentity(request, server) ||
+                        server.answers == null || (server.revision ?: 0) <= 0 -> {
+                        _submissionState.value = FormV2SubmissionState.Error(
+                            "This form is no longer available for editing."
+                        )
+                    }
+                    FormV2SubmissionComparison.matches(request, server) ->
+                        completeVerifiedEditSubmission(server, request, template)
+                    else -> {
+                        _editSubmissionConflict.value = FormV2EditSubmissionConflict(
+                            originalAnswers, request, server, timeZone.id
+                        )
+                        _submissionState.value = FormV2SubmissionState.Error(
+                            "This form changed on the server. Review the differences before updating it."
+                        )
+                    }
+                }
+            }
+            is NetworkResult.Failure -> reportEditHttpError(result.statusCode)
+            is NetworkResult.NetworkException -> throw result.cause
+        }
+    }
+
+    /** Applies an explicitly reviewed edit using the revision returned by the conflict GET. */
+    fun confirmEditSubmissionUpdate() {
+        val conflict = _editSubmissionConflict.value ?: return
+        if (!canSubmit) return
+        val template = loadedTemplate ?: return
+        _editSubmissionConflict.value = null
+        if (answerState.toFormAnswers() != conflict.originalAnswers || language != conflict.request.lang) {
+            _submissionState.value = FormV2SubmissionState.Error(
+                "Answers changed. Update again to review the latest differences."
+            )
+            return
+        }
+        _submissionState.value = FormV2SubmissionState.Submitting
+        viewModelScope.launch {
+            try {
+                val replacement = ReplaceFormRequestBodyV2(
+                    requireNotNull(conflict.server.revision),
+                    conflict.request.answers.map { ReplacementFormAnswerV2(it.questionId, it.answer) }
+                )
+                when (val result = restApi.putFormSubmissionV2(requireNotNull(conflict.request.id), replacement)) {
+                    is NetworkResult.Success -> {
+                        require(result.value.id == conflict.request.id &&
+                            result.value.patientId == conflict.request.patientId &&
+                            result.value.formTemplateId == conflict.request.formTemplateId &&
+                            !result.value.archived &&
+                            (result.value.revision ?: 0) > replacement.expectedRevision) {
+                            "Unexpected V2 update response"
+                        }
+                        submissionManager.cacheSubmittedForm(result.value, conflict.request, template)
+                        hasSubmitted = true
+                        _submissionState.value = FormV2SubmissionState.Submitted
+                    }
+                    is NetworkResult.Failure -> {
+                        if (result.statusCode == HTTP_CONFLICT) {
+                            recoverEditSubmissionUpdate(
+                                conflict.request,
+                                conflict.originalAnswers,
+                                template,
+                                TimeZone.getTimeZone(conflict.timeZoneId)
+                            )
+                        } else {
+                            reportEditHttpError(result.statusCode)
+                        }
+                    }
+                    is NetworkResult.NetworkException -> throw result.cause
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: IOException) {
+                _submissionState.value = FormV2SubmissionState.Error(
+                    exception.message ?: "Network error while updating the form."
+                )
+            } catch (exception: Exception) {
+                Log.e(javaClass.simpleName, "Failed to resolve submitted V2 form edit", exception)
+                _submissionState.value = FormV2SubmissionState.Error(
+                    "Unable to update form. Your edits were not saved."
+                )
+            }
+        }
+    }
+
+    fun cancelEditSubmissionUpdate() {
+        _editSubmissionConflict.value = null
+    }
+
+    private suspend fun completeVerifiedEditSubmission(
+        submission: FormSubmissionWithAnswersV2,
+        request: CreateFormSubmissionRequestV2,
+        template: FormTemplateV2
+    ) {
+        try {
+            submissionManager.cacheVerifiedSubmission(submission, request, template)
+            hasSubmitted = true
+            _submissionState.value = FormV2SubmissionState.Submitted
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(javaClass.simpleName, "Failed to cache verified V2 form edit", exception)
+            _submissionState.value = FormV2SubmissionState.Error(
+                "Form was updated, but could not be saved locally."
+            )
+        }
+    }
+
+    private suspend fun reportEditHttpError(statusCode: Int) {
+        _submissionState.value = FormV2SubmissionState.Error(
+            when (statusCode) {
+                401 -> "Your session has expired. Please log in again."
+                403 -> "You no longer have permission to update this form."
+                HTTP_NOT_FOUND -> "This form is no longer available for editing."
+                else -> "Server error ($statusCode)"
+            }
+        )
     }
 
     /** False permits a fresh POST only after a preflight GET explicitly returns 404. */

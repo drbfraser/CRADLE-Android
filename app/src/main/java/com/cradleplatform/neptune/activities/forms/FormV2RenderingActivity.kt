@@ -47,6 +47,7 @@ import com.cradleplatform.neptune.viewmodel.forms.FormV2RenderingViewModel
 import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionState
 import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionErrorType
 import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionConflict
+import com.cradleplatform.neptune.viewmodel.forms.FormV2EditSubmissionConflict
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.collectLatest
@@ -74,6 +75,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
     private var isLeavingForm = false
     private var submissionErrorDialog: AlertDialog? = null
     private var submissionConflictDialog: AlertDialog? = null
+    private var editSubmissionConflictDialog: AlertDialog? = null
     private var navigationDialog: AlertDialog? = null
     private var submissionModeDialog: android.app.AlertDialog? = null
     private var draftDeleteDialog: android.app.AlertDialog? = null
@@ -127,6 +129,9 @@ class FormV2RenderingActivity : AppCompatActivity() {
                     viewModel.submissionConflict.collectLatest { showSubmissionConflict(it) }
                 }
                 launch {
+                    viewModel.editSubmissionConflict.collectLatest { showEditSubmissionConflict(it) }
+                }
+                launch {
                     viewModel.draftDeleteState.collectLatest { state -> renderDraftDeleteState(state) }
                 }
             }
@@ -141,6 +146,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         submissionConflictDialog?.dismiss()
+        editSubmissionConflictDialog?.dismiss()
         submissionErrorDialog?.dismiss()
         navigationDialog?.dismiss()
         submissionModeDialog?.dismiss()
@@ -311,6 +317,30 @@ class FormV2RenderingActivity : AppCompatActivity() {
                 viewModel.cancelSubmissionUpdate()
             }
             .setOnCancelListener { viewModel.cancelSubmissionUpdate() }
+            .show()
+    }
+
+    private fun showEditSubmissionConflict(conflict: FormV2EditSubmissionConflict?) {
+        editSubmissionConflictDialog?.dismiss()
+        editSubmissionConflictDialog = null
+        if (conflict == null || isLeavingForm || isFinishing) return
+        val template = (viewModel.state.value as? FormV2RenderingState.Success)?.template ?: return
+        editSubmissionConflictDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.form_v2_edit_conflict_title)
+            .setMessage(
+                FormV2ConflictMessage.build(
+                    this, conflict.request, conflict.server, conflict.timeZoneId, template
+                )
+            )
+            .setPositiveButton(R.string.form_v2_edit_conflict_update) { _, _ ->
+                viewModel.confirmEditSubmissionUpdate()
+                highlightedQuestionId = null
+                renderSubmissionState(viewModel.submissionState.value)
+            }
+            .setNegativeButton(R.string.form_v2_edit_conflict_keep_editing) { _, _ ->
+                viewModel.cancelEditSubmissionUpdate()
+            }
+            .setOnCancelListener { viewModel.cancelEditSubmissionUpdate() }
             .show()
     }
 
