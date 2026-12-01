@@ -65,6 +65,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
     private val viewModel: FormV2RenderingViewModel by viewModels()
     private val disabledInputs = mutableMapOf<View, Boolean>()
+    private val questionContainers = mutableMapOf<String, LinearLayout>()
     private val questionErrors = mutableMapOf<String, TextView>()
     private val questionInputs = mutableMapOf<String, View>()
     private val inputTints = mutableMapOf<String, ColorStateList?>()
@@ -423,6 +424,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
         val status = findViewById<TextView>(R.id.form_v2_status)
         content.removeAllViews()
         disabledInputs.clear()
+        questionContainers.clear()
         questionErrors.clear()
         questionInputs.clear()
         inputTints.clear()
@@ -437,11 +439,15 @@ class FormV2RenderingActivity : AppCompatActivity() {
                 status.text = ""
                 var questionNumber = 0
                 state.template.questions.orEmpty().sortedBy { it.order }.forEach { question ->
+                    val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                    content.addView(container)
+                    question.id?.let { questionContainers[it] = container }
+
                     val label = TextView(this).apply {
                         text = question.questionText.getTranslation(viewModel.language).orEmpty()
                         setPadding(0, 16, 0, 4)
                     }
-                    content.addView(label)
+                    container.addView(label)
 
                     if (question.questionType == QuestionTypeEnum.CATEGORY) {
                         label.textSize = 20f
@@ -457,18 +463,18 @@ class FormV2RenderingActivity : AppCompatActivity() {
                     if (question.questionType == QuestionTypeEnum.MULTIPLE_CHOICE ||
                         question.questionType == QuestionTypeEnum.MULTIPLE_SELECT
                     ) {
-                        content.addView(makeChoiceInput(question))
+                        container.addView(makeChoiceInput(question))
                     } else if (question.questionType == QuestionTypeEnum.TIME) {
-                        content.addView(makeTimeInput(question))
+                        container.addView(makeTimeInput(question))
                     } else if (question.questionType == QuestionTypeEnum.DATE ||
                         question.questionType == QuestionTypeEnum.DATETIME
                     ) {
-                        content.addView(makeDateInput(question))
+                        container.addView(makeDateInput(question))
                     } else if (question.questionType == QuestionTypeEnum.STRING ||
                         question.questionType == QuestionTypeEnum.INTEGER ||
                         question.questionType == QuestionTypeEnum.DECIMAL
                     ) {
-                        content.addView(EditText(this).apply {
+                        container.addView(EditText(this).apply {
                             hint = getString(R.string.form_v2_rendering_string_hint)
                             isSingleLine = question.questionType != QuestionTypeEnum.STRING ||
                                 (question.stringMaxLines != null && question.stringMaxLines <= 1)
@@ -521,17 +527,17 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                         )
                                     }
                                 }
-                                viewModel.revalidateQuestion(question.id)
+                                onAnswerChanged()
                             }
                         })
                     } else {
-                        content.addView(TextView(this).apply {
+                        container.addView(TextView(this).apply {
                             text = getString(R.string.form_v2_rendering_unsupported, question.questionType.name)
                             alpha = 0.65f
                         })
                     }
                     question.id?.let { id ->
-                        val input = content.getChildAt(content.childCount - 1)
+                        val input = container.getChildAt(container.childCount - 1)
                         questionInputs[id] = input
                         inputTints[id] = input.backgroundTintList
                         val error = TextView(this).apply {
@@ -540,13 +546,26 @@ class FormV2RenderingActivity : AppCompatActivity() {
                             visibility = View.GONE
                         }
                         questionErrors[id] = error
-                        content.addView(error)
+                        container.addView(error)
                     }
                 }
+                updateQuestionVisibility()
             }
         }
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
         renderSubmissionState(viewModel.submissionState.value)
+    }
+
+    private fun onAnswerChanged() {
+        viewModel.refreshValidationError()
+        updateQuestionVisibility()
+    }
+
+    private fun updateQuestionVisibility() {
+        val visibleQuestionIds = viewModel.getVisibleQuestionIds()
+        questionContainers.forEach { (id, container) ->
+            container.visibility = if (id in visibleQuestionIds) View.VISIBLE else View.GONE
+        }
     }
 
     private fun makeChoiceInput(question: FormTemplateQuestionV2): View {
@@ -574,7 +593,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                             AnswerV2.createMcAnswer(listOf(selectedIndex))
                         )
                     }
-                    viewModel.revalidateQuestion(question.id)
+                    onAnswerChanged()
                 }
             }
         }
@@ -599,7 +618,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                 AnswerV2.createMcAnswer(selectedIndices.sorted())
                             )
                         }
-                        viewModel.revalidateQuestion(question.id)
+                        onAnswerChanged()
                     }
                 })
             }
@@ -626,7 +645,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                     if (question.questionType == QuestionTypeEnum.DATE) {
                         button.text = date
                         viewModel.answerState.setAnswer(question.id, AnswerV2.createDateAnswer(date))
-                        viewModel.revalidateQuestion(question.id)
+                        onAnswerChanged()
                     } else {
                         TimePickerDialog(
                             this,
@@ -649,7 +668,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                     button.error = getString(R.string.form_v2_rendering_datetime_not_allowed)
                                     viewModel.answerState.removeAnswer(question.id)
                                 }
-                                viewModel.revalidateQuestion(question.id)
+                                onAnswerChanged()
                             },
                             now.get(Calendar.HOUR_OF_DAY),
                             now.get(Calendar.MINUTE),

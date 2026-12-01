@@ -19,7 +19,10 @@ import com.cradleplatform.neptune.model.FormTemplateQuestionV2
 import com.cradleplatform.neptune.model.FormTemplateV2
 import com.cradleplatform.neptune.model.FormTemplateLanguagesV2Response
 import com.cradleplatform.neptune.model.FormV2Draft
+import com.cradleplatform.neptune.model.MCOptionV2
+import com.cradleplatform.neptune.model.QRelationalEnum
 import com.cradleplatform.neptune.model.QuestionTypeEnum
+import com.cradleplatform.neptune.model.VisibleConditionV2
 import com.cradleplatform.neptune.testutils.MockWebServerUtils
 import com.google.gson.Gson
 import io.mockk.coEvery
@@ -776,7 +779,7 @@ internal class FormV2RenderingViewModelTest {
     fun `question feedback starts after submit and clears only when corrected`() = runTest(testDispatcher) {
         val viewModel = createViewModel()
         runCurrent()
-        viewModel.revalidateQuestion("q1")
+        viewModel.refreshValidationError()
         assertEquals(FormV2SubmissionState.Idle, viewModel.submissionState.value)
 
         viewModel.submitForm()
@@ -786,16 +789,47 @@ internal class FormV2RenderingViewModelTest {
         viewModel.submitForm()
         runCurrent()
         assertEquals(requiredError, viewModel.submissionState.value)
-        viewModel.revalidateQuestion("q1")
+        viewModel.refreshValidationError()
         assertEquals(requiredError, viewModel.submissionState.value)
 
         viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Headache"))
-        viewModel.revalidateQuestion("another-question")
-        assertEquals(requiredError, viewModel.submissionState.value)
-        viewModel.revalidateQuestion("q1")
+        viewModel.refreshValidationError()
         assertEquals(FormV2SubmissionState.Idle, viewModel.submissionState.value)
         coVerify(exactly = 0) { restApi.postFormSubmissionV2(any()) }
         coVerify(exactly = 0) { draftDao.upsert(any()) }
+    }
+
+    @Test
+    fun `conditional question error remains until its question is hidden`() = runTest(testDispatcher) {
+        val question = template().questions!!.single()
+        coEvery { restApi.getFormTemplateV2("template-1") } returns NetworkResult.Success(
+            template().copy(
+                questions = listOf(
+                    question.copy(id = "parent", questionType = QuestionTypeEnum.MULTIPLE_CHOICE, mcOptions = listOf(
+                        MCOptionV2("yes", mapOf("English" to "Yes")),
+                        MCOptionV2("no", mapOf("English" to "No")),
+                    )),
+                    question.copy(id = "child", order = 1, visibleCondition = listOf(
+                        VisibleConditionV2(0, QRelationalEnum.EQUAL_TO, AnswerV2.createMcAnswer(listOf(0)))
+                    )),
+                )
+            ),
+            200
+        )
+        val viewModel = createViewModel()
+        runCurrent()
+        viewModel.answerState.setAnswer("parent", AnswerV2.createMcAnswer(listOf(0)))
+        viewModel.submitForm()
+        runCurrent()
+        val requiredError = FormV2SubmissionState.ValidationError("child", "An answer is required.")
+        assertEquals(requiredError, viewModel.submissionState.value)
+
+        viewModel.refreshValidationError()
+        assertEquals(requiredError, viewModel.submissionState.value)
+
+        viewModel.answerState.setAnswer("parent", AnswerV2.createMcAnswer(listOf(1)))
+        viewModel.refreshValidationError()
+        assertEquals(FormV2SubmissionState.Idle, viewModel.submissionState.value)
     }
 
     @Test
