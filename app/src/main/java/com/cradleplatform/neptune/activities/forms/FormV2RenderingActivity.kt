@@ -167,7 +167,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                 viewModel.draftSaveState.value != FormV2DraftSaveState.Saving
         }
         menu.findItem(R.id.formUpdate)?.apply {
-            isVisible = viewModel.isEditingSubmission
+            isVisible = viewModel.isEditingSubmission && viewModel.state.value is FormV2RenderingState.Success
             isEnabled = viewModel.canSubmit && !isLeavingForm
         }
         menu.findItem(R.id.formDelete)?.apply {
@@ -485,7 +485,15 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
         when (state) {
             FormV2RenderingState.Loading -> status.text = getString(R.string.form_v2_rendering_loading)
-            is FormV2RenderingState.Error -> status.text = state.message
+            is FormV2RenderingState.Error -> {
+                status.text = state.message
+                if (viewModel.isEditingSubmission) {
+                    content.addView(Button(this).apply {
+                        setText(R.string.form_submission_retry)
+                        setOnClickListener { viewModel.retryLoadSubmissionForEditing() }
+                    })
+                }
+            }
             is FormV2RenderingState.Success -> {
                 supportActionBar?.title = state.template.classification.name.getTranslation(viewModel.language)
                     ?: getString(R.string.create_new_form)

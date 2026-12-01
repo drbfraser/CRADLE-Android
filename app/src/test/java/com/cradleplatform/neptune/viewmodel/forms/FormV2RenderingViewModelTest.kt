@@ -62,6 +62,9 @@ internal class FormV2RenderingViewModelTest {
         draftDao = mockk()
         templateDao = mockk()
         submissionManager = mockk()
+        coEvery { submissionManager.getSubmission(any(), any()) } coAnswers {
+            restApi.getFormSubmissionV2(firstArg())
+        }
         coEvery { submissionManager.cacheSubmittedForm(any(), any(), any()) } returns Unit
         coEvery { submissionManager.cacheVerifiedSubmission(any(), any(), any()) } returns Unit
         coEvery { templateDao.getTemplate(any()) } returns null
@@ -118,6 +121,59 @@ internal class FormV2RenderingViewModelTest {
         runCurrent()
         assertTrue(viewModel.state.value is FormV2RenderingState.Error)
         assertFalse(viewModel.canSaveDraft)
+        coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+    }
+
+    @Test
+    fun `cached submission can be edited offline and retried after update failure`() = runTest(testDispatcher) {
+        val record = editableSubmission()
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+            NetworkResult.Success(record, 200)
+        coEvery { templateDao.getTemplate("template-1") } returns FormTemplateV2Entity("template-1", template())
+        coEvery { restApi.getFormSubmissionV2(any()) } throws IOException("Offline")
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } throws IOException("Offline")
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+
+        assertEquals(FormV2RenderingState.Success(template()), viewModel.state.value)
+        assertEquals(record.lang, viewModel.language)
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Offline edit"))
+        viewModel.submitForm()
+        runCurrent()
+        assertTrue(viewModel.submissionState.value is FormV2SubmissionState.Error)
+        assertEquals("Offline edit", viewModel.answerState.getAnswer("q1")?.textAnswer)
+        assertTrue(viewModel.canSubmit)
+
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns
+            NetworkResult.Success(submission().copy(revision = 4), 200)
+        viewModel.submitForm()
+        runCurrent()
+        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+        coVerify(exactly = 2) {
+            restApi.putFormSubmissionV2("submission-1", match { it.expectedRevision == 3L })
+        }
+        coVerify(exactly = 0) { restApi.getFormSubmissionV2(any()) }
+        coVerify(exactly = 0) { restApi.getFormTemplateV2(any()) }
+        coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `failed edit loading can retry when a complete submission becomes available`() = runTest(testDispatcher) {
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } throws IOException("Offline")
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        assertTrue(viewModel.state.value is FormV2RenderingState.Error)
+        assertFalse(viewModel.canSubmit)
+
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+            NetworkResult.Success(editableSubmission(), 200)
+        viewModel.retryLoadSubmissionForEditing()
+        assertEquals(FormV2RenderingState.Loading, viewModel.state.value)
+        runCurrent()
+        assertEquals(FormV2RenderingState.Success(template()), viewModel.state.value)
+        assertTrue(viewModel.canSubmit)
         coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
     }
 

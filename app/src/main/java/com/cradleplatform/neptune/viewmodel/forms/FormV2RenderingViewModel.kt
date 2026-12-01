@@ -159,18 +159,31 @@ class FormV2RenderingViewModel @Inject constructor(
     }
 
     private fun loadSubmissionForEditing() {
+        _state.value = FormV2RenderingState.Loading
         viewModelScope.launch {
             _state.value = try {
-                // Editing starts from fresh server answers and their matching revision, not a new-form draft.
-                val result = restApi.getFormSubmissionV2(requireNotNull(editingSubmissionId))
-                require(result is NetworkResult.Success) { "Unable to load this form for editing. Please try again." }
+                // Cached answers and their revision can be edited offline; PUT detects stale revisions.
+                val result = submissionManager.getSubmission(
+                    requireNotNull(editingSubmissionId), requireNotNull(patientId)
+                )
+                require(result is NetworkResult.Success) {
+                    when (result) {
+                        is NetworkResult.Failure -> when (result.statusCode) {
+                            401 -> "Your session has expired. Please log in again."
+                            403 -> "You do not have permission to edit this form."
+                            else -> "Unable to load this form for editing. Please try again."
+                        }
+                        else -> "Unable to load this form. Connect to the internet and try again."
+                    }
+                }
                 val submission = result.value
                 require(submission.id == editingSubmissionId && submission.patientId == patientId &&
                     submission.formTemplateId == formTemplateId && !submission.archived &&
                     submission.revision != null && submission.revision > 0) { "This form cannot be edited." }
                 val templateResult = formTemplateManager.getTemplate(submission.formTemplateId)
-                require(templateResult is NetworkResult.Success && templateResult.value.id == formTemplateId) {
-                    "Unable to load the form template."
+                require(templateResult is NetworkResult.Success && templateResult.value.id == formTemplateId &&
+                    templateResult.value.questions != null) {
+                    "Unable to load the complete form template. Connect to the internet and try again."
                 }
                 val answers = requireNotNull(submission.answers).map {
                     FormAnswerV2(questionId = it.questionId, answer = it.answer)
@@ -188,6 +201,10 @@ class FormV2RenderingViewModel @Inject constructor(
                 FormV2RenderingState.Error(exception.message ?: "Unable to load this form for editing.")
             }
         }
+    }
+
+    fun retryLoadSubmissionForEditing() {
+        if (isEditingSubmission && _state.value is FormV2RenderingState.Error) loadSubmissionForEditing()
     }
 
     private fun loadTemplate() {
