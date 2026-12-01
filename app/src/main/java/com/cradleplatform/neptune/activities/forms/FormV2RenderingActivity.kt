@@ -559,7 +559,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                 if (value.isEmpty()) {
                                     viewModel.answerState.removeAnswer(question.id)
                                 } else if (question.questionType == QuestionTypeEnum.STRING) {
-                                    viewModel.answerState.setAnswer(
+                                    viewModel.updateAnswer(
                                         question.id,
                                         AnswerV2.createTextAnswer(value)
                                     )
@@ -568,7 +568,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                     if (number == null) {
                                         viewModel.answerState.removeAnswer(question.id)
                                     } else {
-                                        viewModel.answerState.setAnswer(
+                                        viewModel.updateAnswer(
                                             question.id,
                                             AnswerV2.createNumericAnswer(number)
                                         )
@@ -578,7 +578,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                     if (number == null) {
                                         viewModel.answerState.removeAnswer(question.id)
                                     } else {
-                                        viewModel.answerState.setAnswer(
+                                        viewModel.updateAnswer(
                                             question.id,
                                             AnswerV2.createNumericAnswer(number)
                                         )
@@ -632,7 +632,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                     if (selectedIndex == null) {
                         viewModel.answerState.removeAnswer(question.id)
                     } else {
-                        viewModel.answerState.setAnswer(
+                        viewModel.updateAnswer(
                             question.id,
                             AnswerV2.createMcAnswer(listOf(selectedIndex))
                         )
@@ -657,7 +657,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                         if (selectedIndices.isEmpty()) {
                             viewModel.answerState.removeAnswer(question.id)
                         } else {
-                            viewModel.answerState.setAnswer(
+                            viewModel.updateAnswer(
                                 question.id,
                                 AnswerV2.createMcAnswer(selectedIndices.sorted())
                             )
@@ -692,7 +692,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                     )
                     if (question.questionType == QuestionTypeEnum.DATE) {
                         button.text = date
-                        viewModel.answerState.setAnswer(question.id, AnswerV2.createDateAnswer(date))
+                        viewModel.updateAnswer(question.id, AnswerV2.createDateAnswer(date))
                         viewModel.revalidateQuestion(question.id)
                     } else {
                         TimePickerDialog(
@@ -708,7 +708,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                     )
                                     button.text = value
                                     button.error = null
-                                    viewModel.answerState.setAnswer(
+                                    viewModel.updateAnswer(
                                         question.id,
                                         AnswerV2.createDateAnswer(value)
                                     )
@@ -773,7 +773,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                 { _, hour, minute ->
                     val value = String.format(Locale.ROOT, "%02d:%02d", hour, minute)
                     text = value
-                    viewModel.answerState.setAnswer(question.id, AnswerV2.createDateAnswer(value))
+                    viewModel.updateAnswer(question.id, AnswerV2.createDateAnswer(value))
                 },
                 now.get(Calendar.HOUR_OF_DAY),
                 now.get(Calendar.MINUTE),

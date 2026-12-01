@@ -239,10 +239,29 @@ internal class FormV2SubmissionValidatorTest {
 
     private fun answer(value: AnswerV2) = FormAnswerV2(questionId = "q1", answer = value)
 
+    @Test
+    fun `only unchanged server dates bypass parsing and historical date restrictions`() {
+        for (type in listOf(QuestionTypeEnum.DATE, QuestionTypeEnum.DATETIME)) {
+            val questions = listOf(question("q1", type).copy(allowPastDates = false))
+            val stored = listOf(answer(AnswerV2.createDateAnswer("1700000001", "Keep comment")))
+            val dates = mapOf("q1" to "1700000001")
+            for (zone in listOf("America/Vancouver", "Asia/Tokyo")) {
+                assertEquals(stored, success(validate(questions, stored, TimeZone.getTimeZone(zone), dates)).answers)
+            }
+            assertTrue(validate(questions, stored) is FormV2SubmissionValidationResult.Error)
+            val past = if (type == QuestionTypeEnum.DATE) "2020-01-01" else "2020-01-01 12:00"
+            assertError(validate(questions, listOf(answer(AnswerV2.createDateAnswer(past))), utc, dates),
+                "q1", "Past dates are not allowed.")
+            assertTrue(validate(questions, listOf(answer(AnswerV2.createDateAnswer("1700000002"))), utc, dates)
+                is FormV2SubmissionValidationResult.Error)
+        }
+    }
+
     private fun validate(
         questions: List<FormTemplateQuestionV2>,
         answers: List<FormAnswerV2>,
         timeZone: TimeZone = utc,
+        existingDateAnswers: Map<String, String> = emptyMap(),
     ) = FormV2SubmissionValidator.validate(
         FormTemplateV2(
             id = "template-1",
@@ -251,7 +270,7 @@ internal class FormV2SubmissionValidatorTest {
             dateCreated = 1700000000L,
             questions = questions,
         ),
-        answers, nowSeconds, timeZone,
+        answers, nowSeconds, timeZone, existingDateAnswers,
     )
 
     private fun question(id: String, type: QuestionTypeEnum) = FormTemplateQuestionV2(

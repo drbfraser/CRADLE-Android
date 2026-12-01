@@ -207,6 +207,45 @@ internal class FormV2RenderingViewModelTest {
     }
 
     @Test
+    fun `editing another answer preserves server date seconds and comments`() = runTest(testDispatcher) {
+        for (type in listOf(QuestionTypeEnum.DATE, QuestionTypeEnum.DATETIME)) {
+            val original = editableSubmission()
+            val date = original.answers!!.single().copy(
+                questionId = "date", questionType = type,
+                answer = AnswerV2.createDateAnswer("1700000001", "Historical date")
+            )
+            val text = original.answers.single().copy(answer = AnswerV2.createTextAnswer("Existing", "Keep note"))
+            val record = original.copy(answers = listOf(text, date))
+            val dateTemplate = template().copy(questions = template().questions.orEmpty() +
+                template().questions!!.single().copy(
+                    id = "date", questionType = type, allowPastDates = false
+                ))
+            coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+                NetworkResult.Success(record, 200)
+            coEvery { restApi.getFormTemplateV2("template-1") } returns NetworkResult.Success(dateTemplate, 200)
+            coEvery { restApi.putFormSubmissionV2(any(), any()) } returns
+                NetworkResult.Success(submission().copy(revision = 4), 200)
+            val viewModel = createViewModel(editingSubmissionId = "submission-1")
+            runCurrent()
+            viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            viewModel.submitForm()
+            runCurrent()
+
+            assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+            coVerify {
+                restApi.putFormSubmissionV2("submission-1", match { request ->
+                    request.answers.any { it.questionId == "date" && it.answer == date.answer } &&
+                        request.answers.any {
+                            it.questionId == "q1" && it.answer.textAnswer == "Changed" && it.answer.comment == "Keep note"
+                        }
+                })
+            }
+        }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
     fun `editing conflict preserves answers and requires an explicit review`() = runTest(testDispatcher) {
         coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
             NetworkResult.Success(editableSubmission(), 200),

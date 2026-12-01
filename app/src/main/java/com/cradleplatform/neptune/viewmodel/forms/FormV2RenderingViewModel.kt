@@ -299,7 +299,8 @@ class FormV2RenderingViewModel @Inject constructor(
         val result = FormV2SubmissionValidator.validate(
             template.copy(questions = listOf(question)),
             answerState.toFormAnswers().filter { it.questionId == questionId },
-            timeZone = submissionTimeZoneId?.let(TimeZone::getTimeZone) ?: TimeZone.getDefault()
+            timeZone = submissionTimeZoneId?.let(TimeZone::getTimeZone) ?: TimeZone.getDefault(),
+            existingDateAnswers = existingEditDates()
         )
         _submissionState.value = when (result) {
             is FormV2SubmissionValidationResult.Success -> FormV2SubmissionState.Idle
@@ -307,6 +308,17 @@ class FormV2RenderingViewModel @Inject constructor(
                 error.copy(questionId = result.questionId, message = result.message)
         }
     }
+
+    /** Changing a value must not silently remove a server comment that this screen cannot edit. */
+    fun updateAnswer(questionId: String?, answer: AnswerV2) {
+        val comment = answerState.getAnswer(questionId)?.comment
+            ?: editingSubmission?.answers?.firstOrNull { it.questionId == questionId }?.answer?.comment
+        answerState.setAnswer(questionId, answer.copy(comment = answer.comment ?: comment))
+    }
+
+    private fun existingEditDates(): Map<String, String> = editingSubmission?.answers.orEmpty().mapNotNull {
+        it.answer.dateAnswer?.let { date -> it.questionId to date }
+    }.toMap()
 
     fun deleteDraft(): Job? {
         if (!canDeleteDraft) return null
@@ -417,7 +429,9 @@ class FormV2RenderingViewModel @Inject constructor(
         answers: List<FormAnswerV2>,
         timeZone: TimeZone
     ): List<FormAnswerV2>? =
-        when (val validation = FormV2SubmissionValidator.validate(template, answers, timeZone = timeZone)) {
+        when (val validation = FormV2SubmissionValidator.validate(
+            template, answers, timeZone = timeZone, existingDateAnswers = existingEditDates()
+        )) {
             is FormV2SubmissionValidationResult.Success -> validation.answers
             is FormV2SubmissionValidationResult.Error -> {
                 _submissionState.value = FormV2SubmissionState.ValidationError(
