@@ -119,6 +119,8 @@ class FormV2RenderingViewModel @Inject constructor(
     private val draftSaveMutex = Mutex()
     private var clearSavedDraftStatusJob: Job? = null
     private var hasSubmitted = false
+    var editCacheSaveFailed = false
+        private set
     private var submissionId: String? = null
     private var submissionTimeZoneId: String? = null
     private var savedAnswers: Map<String, AnswerV2> = emptyMap()
@@ -473,9 +475,9 @@ class FormV2RenderingViewModel @Inject constructor(
                             (result.value.revision ?: 0) > expectedRevision) {
                             "Unexpected V2 update response"
                         }
-                        submissionManager.cacheSubmittedForm(result.value, request, template)
-                        hasSubmitted = true
-                        _submissionState.value = FormV2SubmissionState.Submitted
+                        completeEditSubmission {
+                            submissionManager.cacheSubmittedForm(result.value, request, template)
+                        }
                     }
                     is NetworkResult.Failure -> {
                         if (result.statusCode == HTTP_CONFLICT) {
@@ -566,9 +568,9 @@ class FormV2RenderingViewModel @Inject constructor(
                             (result.value.revision ?: 0) > replacement.expectedRevision) {
                             "Unexpected V2 update response"
                         }
-                        submissionManager.cacheSubmittedForm(result.value, conflict.request, template)
-                        hasSubmitted = true
-                        _submissionState.value = FormV2SubmissionState.Submitted
+                        completeEditSubmission {
+                            submissionManager.cacheSubmittedForm(result.value, conflict.request, template)
+                        }
                     }
                     is NetworkResult.Failure -> {
                         if (result.statusCode == HTTP_CONFLICT) {
@@ -607,19 +609,22 @@ class FormV2RenderingViewModel @Inject constructor(
         submission: FormSubmissionWithAnswersV2,
         request: CreateFormSubmissionRequestV2,
         template: FormTemplateV2
-    ) {
+    ) = completeEditSubmission {
+        submissionManager.cacheVerifiedSubmission(submission, request, template)
+    }
+
+    private suspend fun completeEditSubmission(cacheSubmission: suspend () -> Unit) {
+        // Once the server accepted the edit, a local cache failure must not enable another PUT.
+        hasSubmitted = true
         try {
-            submissionManager.cacheVerifiedSubmission(submission, request, template)
-            hasSubmitted = true
-            _submissionState.value = FormV2SubmissionState.Submitted
+            cacheSubmission()
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
-            Log.e(javaClass.simpleName, "Failed to cache verified V2 form edit", exception)
-            _submissionState.value = FormV2SubmissionState.Error(
-                "Form was updated, but could not be saved locally."
-            )
+            editCacheSaveFailed = true
+            Log.e(javaClass.simpleName, "Failed to cache accepted V2 form edit", exception)
         }
+        _submissionState.value = FormV2SubmissionState.Submitted
     }
 
     private suspend fun reportEditHttpError(statusCode: Int) {

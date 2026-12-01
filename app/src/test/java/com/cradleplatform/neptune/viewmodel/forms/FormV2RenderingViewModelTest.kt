@@ -271,6 +271,45 @@ internal class FormV2RenderingViewModelTest {
     }
 
     @Test
+    fun `accepted edits stay completed when local caching fails`() = runTest(testDispatcher) {
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+            NetworkResult.Success(editableSubmission(), 200)
+        coEvery { submissionManager.cacheSubmittedForm(any(), any(), any()) } throws
+            IllegalStateException("Cache unavailable")
+        coEvery { submissionManager.cacheVerifiedSubmission(any(), any(), any()) } throws
+            IllegalStateException("Cache unavailable")
+        // Cover direct PUT, confirmed PUT, and an already matching server record after 409.
+        for (mode in 0..2) {
+            coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(
+                editableSubmission(if (mode == 2) "Changed" else "Server change", revision = 4), 200
+            )
+            coEvery { restApi.putFormSubmissionV2(any(), any()) } returnsMany listOf(
+                if (mode == 0) NetworkResult.Success(submission().copy(revision = 4), 200)
+                else NetworkResult.Failure(ByteArray(0), 409),
+                NetworkResult.Success(submission().copy(revision = 5), 200)
+            )
+            val viewModel = createViewModel(editingSubmissionId = "submission-1")
+            runCurrent()
+            viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            viewModel.submitForm()
+            runCurrent()
+            if (mode == 1) {
+                viewModel.confirmEditSubmissionUpdate()
+                runCurrent()
+            }
+            assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+            assertTrue(viewModel.editCacheSaveFailed)
+            assertFalse(viewModel.canSubmit)
+            assertFalse(viewModel.canEditAnswers)
+            viewModel.submitForm()
+            runCurrent()
+        }
+        coVerify(exactly = 4) { restApi.putFormSubmissionV2(any(), any()) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
     fun `editing conflict confirmation uses the revision returned by GET`() = runTest(testDispatcher) {
         coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
             NetworkResult.Success(editableSubmission(), 200),

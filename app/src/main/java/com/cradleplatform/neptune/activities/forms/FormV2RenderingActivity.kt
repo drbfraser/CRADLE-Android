@@ -402,7 +402,8 @@ class FormV2RenderingActivity : AppCompatActivity() {
         if (state == FormV2SubmissionState.Submitted && !isLeavingForm) {
             isLeavingForm = true
             val successMessage = if (viewModel.isEditingSubmission) {
-                R.string.form_v2_update_success
+                if (viewModel.editCacheSaveFailed) R.string.form_v2_update_cache_failed
+                else R.string.form_v2_update_success
             } else {
                 R.string.form_submission_success
             }
