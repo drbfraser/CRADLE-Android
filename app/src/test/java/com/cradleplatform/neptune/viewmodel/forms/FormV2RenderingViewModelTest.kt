@@ -6,8 +6,11 @@ import com.cradleplatform.neptune.activities.forms.FormV2RenderingActivity
 import com.cradleplatform.neptune.database.daos.FormV2DraftDao
 import com.cradleplatform.neptune.database.daos.FormTemplateV2Dao
 import com.cradleplatform.neptune.manager.FormTemplateV2Manager
+import com.cradleplatform.neptune.viewmodel.UserViewModel
 import com.cradleplatform.neptune.manager.FormSubmissionV2Manager
 import com.cradleplatform.neptune.model.FormTemplateV2Entity
+import com.cradleplatform.neptune.http_sms_service.http.SMSTimeoutException
+import com.cradleplatform.neptune.http_sms_service.http.SmsSetupException
 import com.cradleplatform.neptune.http_sms_service.http.NetworkResult
 import com.cradleplatform.neptune.http_sms_service.http.RestApi
 import com.cradleplatform.neptune.model.AnswerV2
@@ -25,6 +28,7 @@ import com.cradleplatform.neptune.model.QuestionTypeEnum
 import com.cradleplatform.neptune.model.VisibleConditionV2
 import com.cradleplatform.neptune.testutils.MockWebServerUtils
 import com.google.gson.Gson
+import io.mockk.every
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -48,6 +52,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import com.cradleplatform.neptune.utilities.Protocol
 import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -677,6 +682,45 @@ internal class FormV2RenderingViewModelTest {
     }
 
     @Test
+    fun `SMS setup failures and timeout retain drafts and report actionable errors`() = runTest(testDispatcher) {
+        val failures = listOf(
+            SmsSetupException(
+                SmsSetupException.Reason.MISSING_RELAY
+            ) to FormV2SubmissionErrorType.SMS_RELAY_MISSING,
+            SmsSetupException(
+                SmsSetupException.Reason.MISSING_PERMISSION
+            ) to FormV2SubmissionErrorType.SMS_PERMISSION_MISSING,
+            SMSTimeoutException("Timeout") to
+                FormV2SubmissionErrorType.SMS_TIMEOUT
+        )
+        for ((cause, expected) in failures) {
+            val context = mockk<android.content.Context>(relaxed = true)
+            val preferences = mockk<android.content.SharedPreferences>(relaxed = true)
+            every { preferences.getString(UserViewModel.RELAY_PHONE_NUMBER, null) } returns "+15555555555"
+            val urls = mockk<com.cradleplatform.neptune.manager.UrlManager>()
+            every { urls.formsV2Submissions } returns "https://example.test/api/forms/v2/submissions"
+            val reporter = mockk<com.cradleplatform.neptune.http_sms_service.sms.SmsStateReporter>(relaxed = true)
+            every { reporter.stateToCollect } returns mockk(relaxed = true)
+            val processor = mockk<com.cradleplatform.neptune.http_sms_service.sms.utils.SMSDataProcessor>()
+            // Exercise RestApi's real NetworkException return without MockK unboxing the value class.
+            every { processor.processRequestDataToJSON(any(), any(), any(), any()) } throws cause
+            val smsApi = RestApi(context, preferences, urls, mockk(), reporter,
+                mockk(relaxed = true), mockk(relaxed = true), processor)
+            val viewModel = createViewModel(submissionApi = smsApi)
+            runCurrent()
+            viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Headache"))
+
+            viewModel.submitForm(Protocol.SMS)
+            runCurrent()
+
+            assertEquals(expected, viewModel.submissionErrors.first(), viewModel.submissionState.value.toString())
+            assertTrue(viewModel.canSaveDraft)
+            assertTrue(viewModel.canSubmit)
+            coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+        }
+    }
+
+    @Test
     fun `authentication failure while posting requests login`() = runTest(testDispatcher) {
         coEvery { restApi.postFormSubmissionV2(any()) } returns NetworkResult.Failure(ByteArray(0), 401)
         val viewModel = createViewModel()
@@ -849,9 +893,10 @@ internal class FormV2RenderingViewModelTest {
 
     private fun createViewModel(
         patientId: String? = "patient-1",
-        language: String? = null
+        language: String? = null,
+        submissionApi: RestApi = restApi
     ) = FormV2RenderingViewModel(
-        restApi,
+        submissionApi,
         draftDao,
         FormTemplateV2Manager(restApi, templateDao),
         submissionManager,
@@ -890,6 +935,46 @@ internal class FormV2RenderingViewModelTest {
             mcOptions = null,
         )),
     )
+
+    @Test
+    fun `SMS submission uses cached language without any HTTP language lookup`() = runTest(testDispatcher) {
+        coEvery { restApi.postFormSubmissionV2(any(), Protocol.SMS) } returns
+            NetworkResult.Success(submission(), 201)
+        val viewModel = createViewModel(language = "French")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("answer"))
+
+        viewModel.submitForm(Protocol.SMS)
+        runCurrent()
+
+        coVerify(exactly = 0) { restApi.getFormTemplateLanguagesV2(any()) }
+        coVerify(exactly = 1) {
+            restApi.postFormSubmissionV2(match { it.lang == "French" && !it.id.isNullOrBlank() }, Protocol.SMS)
+        }
+        coVerify(exactly = 1) { draftDao.deleteDraft("patient-1", "template-1") }
+    }
+
+    @Test
+    fun `SMS validation failure retains draft and stable submission ID`() = runTest(testDispatcher) {
+        coEvery { restApi.getFormSubmissionV2(any()) } throws IOException("HTTP unavailable")
+        coEvery { restApi.getFormSubmissionV2(any(), Protocol.SMS) } returns NetworkResult.Failure(ByteArray(0), 404)
+        coEvery { restApi.postFormSubmissionV2(any(), Protocol.SMS) } returns
+            NetworkResult.Failure("invalid answers".toByteArray(), 422)
+        val viewModel = createViewModel()
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("answer"))
+        viewModel.submitForm(Protocol.SMS)
+        runCurrent()
+        viewModel.submitForm(Protocol.SMS)
+        runCurrent()
+
+        val requests = mutableListOf<CreateFormSubmissionRequestV2>()
+        coVerify(exactly = 2) { restApi.postFormSubmissionV2(capture(requests), Protocol.SMS) }
+        assertEquals(requests[0].id, requests[1].id)
+        assertFalse(requests[0].id.isNullOrBlank())
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+        assertTrue(viewModel.submissionState.value is FormV2SubmissionState.Error)
+    }
 
     private fun submission() = FormSubmissionV2(
         id = "submission-1",

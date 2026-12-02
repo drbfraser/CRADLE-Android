@@ -20,6 +20,7 @@ import com.cradleplatform.neptune.model.FormTemplateQuestionV2
 import com.cradleplatform.neptune.model.FormTemplateV2
 import com.cradleplatform.neptune.model.FormTemplateLanguagesV2Response
 import com.cradleplatform.neptune.model.FormV2Draft
+import com.cradleplatform.neptune.utilities.Protocol
 import com.cradleplatform.neptune.model.QuestionTypeEnum
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -80,6 +81,58 @@ internal class FormV2SubmissionRecoveryTest {
     @AfterEach
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `failed SMS recovery keeps the draft without falling back to HTTP or sending POST`() = runTest(dispatcher) {
+        coEvery { restApi.getFormSubmissionV2(any()) } throws IOException("HTTP unavailable")
+        coEvery { restApi.getFormSubmissionV2(any(), Protocol.SMS) } returns
+            NetworkResult.NetworkException(IOException("SMS timeout"))
+        val model = viewModel()
+        runCurrent()
+        model.submitForm(Protocol.SMS)
+        runCurrent()
+
+        assertTrue(model.submissionState.value is FormV2SubmissionState.Error)
+        coVerify(exactly = 0) { restApi.getFormSubmissionV2(any()) }
+        coVerify(exactly = 0) { restApi.postFormSubmissionV2(any(), Protocol.SMS) }
+        coVerify(exactly = 0) { drafts.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `SMS retry confirms a saved submission without creating another record`() = runTest(dispatcher) {
+        coEvery { restApi.getFormSubmissionV2(any()) } throws IOException("HTTP unavailable")
+        coEvery { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) } returns NetworkResult.Success(saved(), 200)
+        val model = viewModel()
+        runCurrent()
+        model.submitForm(Protocol.SMS)
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Submitted, model.submissionState.value)
+        assertEquals(Protocol.SMS, model.lastSubmissionProtocol)
+        coVerify(exactly = 0) { restApi.postFormSubmissionV2(any(), Protocol.SMS) }
+        coVerify(exactly = 1) { submissionManager.cacheVerifiedSubmission(any(), any(), any()) }
+        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
+    }
+
+    @Test
+    fun `SMS conflict fetches and confirms the saved submission`() = runTest(dispatcher) {
+        coEvery { restApi.getFormSubmissionV2(any()) } throws IOException("HTTP unavailable")
+        coEvery { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) } returns NetworkResult.Success(saved(), 200)
+        coEvery { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) } returnsMany listOf(
+            NetworkResult.Failure(ByteArray(0), 404), NetworkResult.Success(saved(), 200)
+        )
+        coEvery { restApi.postFormSubmissionV2(any(), Protocol.SMS) } returns
+            NetworkResult.Failure(ByteArray(0), 409)
+        val model = viewModel()
+        runCurrent()
+        model.submitForm(Protocol.SMS)
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Submitted, model.submissionState.value)
+        coVerify(exactly = 1) { restApi.postFormSubmissionV2(any(), Protocol.SMS) }
+        coVerify(exactly = 2) { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) }
+        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
     }
 
     @Test

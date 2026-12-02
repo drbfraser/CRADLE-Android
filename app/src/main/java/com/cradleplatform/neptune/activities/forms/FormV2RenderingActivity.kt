@@ -36,6 +36,7 @@ import com.cradleplatform.neptune.model.AnswerV2
 import com.cradleplatform.neptune.model.FormTemplateQuestionV2
 import com.cradleplatform.neptune.model.QuestionTypeEnum
 import com.cradleplatform.neptune.model.getTranslation
+import com.cradleplatform.neptune.utilities.Protocol
 import com.cradleplatform.neptune.utilities.connectivity.api24.ConnectivityOptions
 import com.cradleplatform.neptune.utilities.connectivity.api24.NetworkStateManager
 import com.cradleplatform.neptune.viewmodel.forms.FormTemplateDetailV2ViewModel
@@ -55,7 +56,7 @@ import java.util.Locale
 import javax.inject.Inject
 
 /**
- * Renders V2 answers, saves local drafts, and submits validated forms over HTTP.
+ * Renders V2 answers, saves local drafts, and submits validated forms over HTTP or SMS.
  */
 @AndroidEntryPoint
 class FormV2RenderingActivity : AppCompatActivity() {
@@ -189,7 +190,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
             }
         } else {
             builder.setPositiveButton(internetString) { _, _ ->
-                submitForm()
+                submitForm(Protocol.HTTP)
             }
         }
 
@@ -197,8 +198,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
             saveDraftAndLeave()
         }
         builder.setNegativeButton(R.string.SMS) { _, _ ->
-            // Placeholder until the V2 SMS submission path is implemented.
-            Toast.makeText(this, R.string.form_v2_sms_not_available, Toast.LENGTH_LONG).show()
+            submitForm(Protocol.SMS)
         }
         submissionModeDialog = builder.show()
     }
@@ -207,7 +207,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
         return when (networkStateManager.getConnectivity()) {
             ConnectivityOptions.WIFI -> "Wifi"
             ConnectivityOptions.CELLULAR_DATA -> "Cellular"
-            ConnectivityOptions.SMS -> "Sms"
+            ConnectivityOptions.SMS -> ""
             ConnectivityOptions.NONE -> ""
         }
     }
@@ -258,6 +258,9 @@ class FormV2RenderingActivity : AppCompatActivity() {
         val messageRes = when (errorType) {
             FormV2SubmissionErrorType.SERVER_ERROR -> R.string.form_submission_server_error_message
             FormV2SubmissionErrorType.NETWORK_ERROR -> R.string.form_submission_network_error_message
+            FormV2SubmissionErrorType.SMS_RELAY_MISSING -> R.string.form_v2_sms_relay_missing
+            FormV2SubmissionErrorType.SMS_PERMISSION_MISSING -> R.string.form_v2_sms_permission_missing
+            FormV2SubmissionErrorType.SMS_TIMEOUT -> R.string.form_v2_sms_timeout
             FormV2SubmissionErrorType.AUTH_ERROR -> R.string.form_submission_auth_error_message
             FormV2SubmissionErrorType.PERMISSION_ERROR -> R.string.form_v2_submission_permission_error_message
         }
@@ -266,7 +269,8 @@ class FormV2RenderingActivity : AppCompatActivity() {
             .setIcon(R.drawable.ic_baseline_warning_24)
             .setMessage(messageRes)
         if (errorType == FormV2SubmissionErrorType.SERVER_ERROR ||
-            errorType == FormV2SubmissionErrorType.NETWORK_ERROR
+            errorType == FormV2SubmissionErrorType.NETWORK_ERROR ||
+            errorType == FormV2SubmissionErrorType.SMS_TIMEOUT
         ) {
             builder.setPositiveButton(R.string.form_submission_retry) { _, _ -> submitForm() }
         }
@@ -335,8 +339,8 @@ class FormV2RenderingActivity : AppCompatActivity() {
         invalidateOptionsMenu()
     }
 
-    private fun submitForm() {
-        viewModel.submitForm()
+    private fun submitForm(protocol: Protocol = viewModel.lastSubmissionProtocol) {
+        viewModel.submitForm(protocol)
         // Validation is synchronous; reveal the result even when StateFlow has not changed.
         highlightedQuestionId = null
         renderSubmissionState(viewModel.submissionState.value)

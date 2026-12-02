@@ -8,6 +8,8 @@ import com.cradleplatform.neptune.activities.forms.FormTemplateListV2Activity
 import com.cradleplatform.neptune.activities.forms.FormV2RenderingActivity
 import com.cradleplatform.neptune.database.daos.FormV2DraftDao
 import com.cradleplatform.neptune.http_sms_service.http.NetworkResult
+import com.cradleplatform.neptune.http_sms_service.http.SMSTimeoutException
+import com.cradleplatform.neptune.http_sms_service.http.SmsSetupException
 import com.cradleplatform.neptune.http_sms_service.http.RestApi
 import com.cradleplatform.neptune.manager.FormSubmissionV2Manager
 import com.cradleplatform.neptune.manager.FormTemplateV2Manager
@@ -24,6 +26,7 @@ import com.cradleplatform.neptune.model.FormV2SubmissionValidationResult
 import com.cradleplatform.neptune.model.FormV2SubmissionValidator
 import com.cradleplatform.neptune.model.FormV2Visibility
 import com.cradleplatform.neptune.model.ReplaceFormRequestBodyV2
+import com.cradleplatform.neptune.utilities.Protocol
 import com.cradleplatform.neptune.model.ReplacementFormAnswerV2
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -278,9 +281,13 @@ class FormV2RenderingViewModel @Inject constructor(
         }
     }
 
+    var lastSubmissionProtocol: Protocol = Protocol.HTTP
+        private set
+
     /** Validates the current answers, saves a local draft, and submits the form. */
-    fun submitForm() {
+    fun submitForm(protocol: Protocol = Protocol.HTTP) {
         if (!canSubmit) return
+        lastSubmissionProtocol = protocol
         _submissionConflict.value = null
         val patient = patientId?.takeIf { it.isNotBlank() } ?: return
         val template = loadedTemplate ?: return
@@ -316,7 +323,11 @@ class FormV2RenderingViewModel @Inject constructor(
                 if (retrying && verifyExistingSubmission(recoveryRequest, template, timeZone, allowMissing = true)) {
                     return@launch
                 }
-                val submissionLanguage = resolveSubmissionLanguage(template) ?: return@launch
+                val submissionLanguage = if (protocol == Protocol.SMS) {
+                    language
+                } else {
+                    resolveSubmissionLanguage(template) ?: return@launch
+                }
                 if (selectedLanguage != submissionLanguage) {
                     selectedLanguage = submissionLanguage
                     persistSubmissionDraft(patient, template, draftAnswers)
@@ -327,7 +338,7 @@ class FormV2RenderingViewModel @Inject constructor(
                 if (submissionTimeZoneId == null) {
                     persistSubmissionDraft(patient, template, draftAnswers, timeZone.id)
                 }
-                when (val result = restApi.postFormSubmissionV2(request.copy(answers = answers))) {
+                when (val result = restApi.postFormSubmissionV2(request.copy(answers = answers), protocol)) {
                     is NetworkResult.Success -> completeSubmission(
                         result.value, request.copy(answers = answers), template
                     )
@@ -339,13 +350,13 @@ class FormV2RenderingViewModel @Inject constructor(
                         }
                     }
                     is NetworkResult.NetworkException -> reportSubmissionError(
-                        result.cause.message ?: "Network error", FormV2SubmissionErrorType.NETWORK_ERROR
+                        result.cause.message ?: "Network error", networkErrorType(result.cause)
                     )
                 }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: IOException) {
-                reportSubmissionError(exception.message ?: "Network error", FormV2SubmissionErrorType.NETWORK_ERROR)
+                reportSubmissionError(exception.message ?: "Network error", networkErrorType(exception))
             } catch (exception: Exception) {
                 Log.e(javaClass.simpleName, "Failed to submit V2 form", exception)
                 reportSubmissionError(
@@ -377,7 +388,7 @@ class FormV2RenderingViewModel @Inject constructor(
         timeZone: TimeZone,
         allowMissing: Boolean = false
     ): Boolean =
-        when (val result = restApi.getFormSubmissionV2(requireNotNull(request.id))) {
+        when (val result = restApi.getFormSubmissionV2(requireNotNull(request.id), lastSubmissionProtocol)) {
             is NetworkResult.Success -> {
                 val server = result.value
                 val serverLanguageRequest = request.copy(lang = server.lang)
@@ -446,7 +457,11 @@ class FormV2RenderingViewModel @Inject constructor(
                     requireNotNull(conflict.server.revision),
                     answers.map { ReplacementFormAnswerV2(it.questionId, it.answer) }
                 )
-                when (val result = restApi.putFormSubmissionV2(requireNotNull(request.id), replacement)) {
+                when (val result = restApi.putFormSubmissionV2(
+                    requireNotNull(request.id),
+                    replacement,
+                    lastSubmissionProtocol
+                )) {
                     is NetworkResult.Success -> {
                         require(FormV2SubmissionComparison.matchesIdentity(request, conflict.server) &&
                             result.value.id == request.id && result.value.patientId == request.patientId &&
@@ -469,7 +484,7 @@ class FormV2RenderingViewModel @Inject constructor(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: IOException) {
-                reportSubmissionError(exception.message ?: "Network error", FormV2SubmissionErrorType.NETWORK_ERROR)
+                reportSubmissionError(exception.message ?: "Network error", networkErrorType(exception))
             } catch (exception: Exception) {
                 Log.e(javaClass.simpleName, "Failed to update V2 form", exception)
                 reportSubmissionError("Unable to complete the update. Your draft was kept.",
@@ -526,6 +541,15 @@ class FormV2RenderingViewModel @Inject constructor(
         return languages.firstOrNull { it == language }
             ?: languages.firstOrNull { it.equals(language, ignoreCase = true) }
             ?: error("The selected language is no longer available for this form.")
+    }
+
+    private fun networkErrorType(cause: Exception): FormV2SubmissionErrorType = when (cause) {
+        is SmsSetupException -> when (cause.reason) {
+            SmsSetupException.Reason.MISSING_RELAY -> FormV2SubmissionErrorType.SMS_RELAY_MISSING
+            SmsSetupException.Reason.MISSING_PERMISSION -> FormV2SubmissionErrorType.SMS_PERMISSION_MISSING
+        }
+        is SMSTimeoutException -> FormV2SubmissionErrorType.SMS_TIMEOUT
+        else -> FormV2SubmissionErrorType.NETWORK_ERROR
     }
 
     private suspend fun reportHttpSubmissionError(statusCode: Int) {

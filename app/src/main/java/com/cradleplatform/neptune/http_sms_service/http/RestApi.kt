@@ -1,8 +1,11 @@
 package com.cradleplatform.neptune.http_sms_service.http
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.asFlow
 import com.cradleplatform.neptune.ext.jackson.forEachJackson
@@ -66,7 +69,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -108,7 +114,10 @@ class RestApi(
     companion object {
         private const val TAG = "RestApi"
         private const val EMPTY_JSON_ARRAY = "[]"
+        private const val SMS_SUBMISSION_TIMEOUT_MS = 180_000L
     }
+
+    private val smsRequestMutex = Mutex()
 
     private fun setupSmsReceiver() {
         smsReceiver.register()
@@ -118,19 +127,26 @@ class RestApi(
         smsReceiver.unregister()
     }
 
-    // TODO: This only handles the case for endpoints that return status code 200 when successful.
-    //       Additional logic is necessary for if an endpoint has multiple successful status codes
-    //       (e.g. 200 and 201)
     private suspend inline fun <reified T> handleSmsRequest(
         method: Http.Method,
         url: String,
         headers: Map<String, String> = mapOf(),
         body: ByteArray = Gson().toJson(JsonObject()).toByteArray(),
+        noinline responseDecoder: ((String) -> NetworkResult<T>)? = null,
     ): NetworkResult<T> = withContext(IO) {
-        val channel = Channel<NetworkResult<T>>()
-        setupSmsReceiver()
-
+        if (!smsRequestMutex.tryLock()) {
+            return@withContext NetworkResult.NetworkException(IOException("Another SMS request is in progress."))
+        }
+        val channel = Channel<NetworkResult<T>>(Channel.BUFFERED)
+        var receiverRegistered = false
         try {
+            smsStateReporter.resetRequestNumberRetries()
+            setupSmsReceiver()
+            receiverRegistered = true
+            withContext(Dispatchers.Main) {
+                smsStateReporter.stateToCollect.value = SmsTransmissionStates.GETTING_READY_TO_SEND
+                smsStateReporter.decryptedMsgLiveData.value = ""
+            }
             processAndSendSms(method, url, headers, body)
 
             /**
@@ -145,6 +161,16 @@ class RestApi(
                         SmsTransmissionStates.WAITING_FOR_USER_RESPONSE -> {
                             if (smsStateReporter.statusCode.value != SmsErrorHandler.REQUEST_NUMBER_MISMATCH) {
                                 smsStateReporter.incrementRequestNumber()
+                            }
+                            if (responseDecoder != null) {
+                                val code = smsStateReporter.statusCodeToCollect.value ?: 0
+                                channel.send(if (code in 200..299) {
+                                    responseDecoder(smsStateReporter.decryptedMsgLiveData.value.orEmpty())
+                                } else {
+                                    NetworkResult.Failure(
+                                        smsStateReporter.errorMessageToCollect.value.orEmpty().toByteArray(), code
+                                    )
+                                })
                             }
                         }
 
@@ -197,7 +223,7 @@ class RestApi(
              * The flow is infinite, so the collect job will never complete. Therefore, we must
              * manually cancel it, otherwise the thread will be blocked forever.
              * */
-            flowCollectJob.cancel()
+            flowCollectJob.cancelAndJoin()
             return@withContext result
         } catch (e: IOException) {
             return@withContext NetworkResult.NetworkException(e)
@@ -206,7 +232,15 @@ class RestApi(
             smsStateReporter.stateToCollect.postValue(SmsTransmissionStates.GETTING_READY_TO_SEND)
             smsStateReporter.errorMessageToCollect.postValue("")
             smsStateReporter.statusCodeToCollect.postValue(0)
-            teardownSmsReceiver()
+            try {
+                if (receiverRegistered) teardownSmsReceiver()
+            } finally {
+                if (responseDecoder != null) {
+                    smsSender.reset()
+                    smsStateReporter.resetStateReporter()
+                }
+                smsRequestMutex.unlock()
+            }
         }
     }
 
@@ -223,6 +257,8 @@ class RestApi(
         smsSender.queueRelayContent(json).let { enqueueSuccessful ->
             if (enqueueSuccessful) {
                 smsSender.sendSmsMessage(false)
+            } else {
+                throw IOException("Unable to queue SMS. Check that an SMS key is available.")
             }
         }
     }
@@ -1011,17 +1047,66 @@ class RestApi(
         }
     }
 
-    /**
-     * V2: Creates a form submission. HTTP-only for now (basic connectivity validation
-     * pass);
-     * todo: sms support can be added the same way as postFormResponse once V2 is
-     * further along.
-     */
+    private suspend inline fun <reified T> requestFormV2BySms(
+        method: Http.Method,
+        url: String,
+        body: ByteArray = "{}".toByteArray(),
+        noinline decoder: (String) -> NetworkResult<T>
+    ): NetworkResult<T> = withContext(IO) {
+        val relayPhoneNumber = sharedPreferences.getString(
+            UserViewModel.RELAY_PHONE_NUMBER,
+            null
+        )
+        if (relayPhoneNumber.isNullOrBlank()) {
+            return@withContext NetworkResult.NetworkException(
+                SmsSetupException(SmsSetupException.Reason.MISSING_RELAY)
+            )
+        }
+        val canSendSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.SEND_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        val canReceiveSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECEIVE_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!canSendSms || !canReceiveSms) {
+            return@withContext NetworkResult.NetworkException(
+                SmsSetupException(SmsSetupException.Reason.MISSING_PERMISSION)
+            )
+        }
+        return@withContext withTimeoutOrNull(SMS_SUBMISSION_TIMEOUT_MS) {
+            handleSmsRequest(method = method, url = url, body = body, responseDecoder = decoder)
+        } ?: NetworkResult.NetworkException(
+            SMSTimeoutException("No confirmed SMS response. Your draft was kept.")
+        )
+    }
+
+    private inline fun <reified T> decodeFormV2SmsResponse(message: String): NetworkResult<T> = try {
+        val response = Gson().fromJson(message, com.cradleplatform.neptune.model.DecryptedSmsResponse::class.java)
+        if (response.code !in 200..299) {
+            NetworkResult.Failure(response.body.toByteArray(), response.code)
+        } else {
+            val value = requireNotNull(Gson().fromJson(response.body, T::class.java))
+            NetworkResult.Success(value, response.code)
+        }
+    } catch (exception: Exception) {
+        NetworkResult.NetworkException(IOException("Invalid SMS response; keep the draft.", exception))
+    }
+
+    /** Creates a V2 submission over HTTP or the existing SMS relay. */
     suspend fun postFormSubmissionV2(
-        request: CreateFormSubmissionRequestV2
+        request: CreateFormSubmissionRequestV2,
+        protocol: Protocol = Protocol.HTTP
     ): NetworkResult<FormSubmissionV2> = withContext(IO) {
         val gson = GsonBuilder().excludeFieldsWithoutExposeAnnotation().create()
         val body = gson.toJson(request).toByteArray()
+
+        if (protocol == Protocol.SMS) {
+            return@withContext requestFormV2BySms(Http.Method.POST, urlManager.formsV2Submissions, body) {
+                SmsFormSubmissionDecoder.decode(it, request)
+            }
+        }
 
         http.makeRequest(
             method = Http.Method.POST,
@@ -1056,8 +1141,14 @@ class RestApi(
      * V2: Retrieves a form submission with all answers and full question context.
      */
     suspend fun getFormSubmissionV2(
-        formSubmissionId: String
+        formSubmissionId: String,
+        protocol: Protocol = Protocol.HTTP
     ): NetworkResult<FormSubmissionWithAnswersV2> = withContext(IO) {
+        if (protocol == Protocol.SMS) {
+            return@withContext requestFormV2BySms(Http.Method.GET, urlManager.formsV2Submission(formSubmissionId)) {
+                decodeFormV2SmsResponse<FormSubmissionWithAnswersV2>(it)
+            }
+        }
         http.makeRequest(
             method = Http.Method.GET,
             url = urlManager.formsV2Submission(formSubmissionId),
@@ -1092,10 +1183,21 @@ class RestApi(
     /** Replaces the complete answer set if the submission revision still matches. */
     suspend fun putFormSubmissionV2(
         formSubmissionId: String,
-        request: ReplaceFormRequestBodyV2
+        request: ReplaceFormRequestBodyV2,
+        protocol: Protocol = Protocol.HTTP
     ): NetworkResult<FormSubmissionV2> = withContext(IO) {
         val gson = GsonBuilder().excludeFieldsWithoutExposeAnnotation().create()
         val body = gson.toJson(request).toByteArray()
+
+        if (protocol == Protocol.SMS) {
+            return@withContext requestFormV2BySms(
+                Http.Method.PUT,
+                urlManager.formsV2Submission(formSubmissionId),
+                body
+            ) {
+                decodeFormV2SmsResponse<FormSubmissionV2>(it)
+            }
+        }
 
         http.makeRequest(
             method = Http.Method.PUT,
