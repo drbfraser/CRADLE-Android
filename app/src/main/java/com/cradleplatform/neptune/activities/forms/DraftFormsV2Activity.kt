@@ -61,7 +61,7 @@ class DraftFormsV2Activity : AppCompatActivity() {
                 val adapter = viewHolder.bindingAdapter as? DraftFormsV2Adapter ?: return
                 val position = viewHolder.bindingAdapterPosition
                 val draft = adapter.getDraftAtPosition(position) ?: return
-                // Keep the row until Room confirms deletion, including cancellation or failure.
+                // Restore the row while waiting for deletion confirmation.
                 adapter.notifyItemChanged(position)
                 showDeleteConfirmationDialog(draft)
             }

@@ -1,5 +1,6 @@
 package com.cradleplatform.neptune.viewmodel.forms
 
+import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -71,12 +72,12 @@ class DraftFormsV2ViewModel @Inject constructor(
     }
 
     suspend fun deleteDraft(draft: FormV2Draft): Boolean = try {
-        // The existing Room flow refreshes both patient-specific and dashboard lists.
         formV2DraftDao.deleteDraft(draft.patientId, draft.formTemplateId)
         true
     } catch (exception: CancellationException) {
         throw exception
     } catch (exception: Exception) {
+        Log.e(javaClass.simpleName, "Failed to delete V2 draft", exception)
         false
     }
 
