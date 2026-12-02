@@ -1,9 +1,14 @@
 package com.cradleplatform.neptune.viewmodel.forms
 
+import androidx.lifecycle.SavedStateHandle
+import com.cradleplatform.neptune.activities.forms.FormTemplateListV2Activity
 import com.cradleplatform.neptune.database.daos.FormTemplateV2Dao
+import com.cradleplatform.neptune.database.daos.FormV2DraftDao
+import com.cradleplatform.neptune.http_sms_service.http.RestApi
 import com.cradleplatform.neptune.manager.FormTemplateV2Manager
 import com.cradleplatform.neptune.model.FormTemplateV2
 import com.cradleplatform.neptune.model.FormTemplateV2Entity
+import com.cradleplatform.neptune.model.FormV2Draft
 import com.google.gson.Gson
 import io.mockk.coEvery
 import io.mockk.mockk
@@ -35,6 +40,7 @@ internal class FormTemplateListV2ViewModelTest {
     private val testDispatcher = StandardTestDispatcher()
     private var mockServer: MockWebServer? = null
     private val templateDao = mockk<FormTemplateV2Dao>()
+    private val draftDao = mockk<FormV2DraftDao>()
 
     @BeforeEach
     fun setUp() {
@@ -42,6 +48,7 @@ internal class FormTemplateListV2ViewModelTest {
         coEvery { templateDao.getAvailableTemplates() } returns emptyList()
         coEvery { templateDao.getTemplate(any()) } returns null
         coEvery { templateDao.saveTemplate(any()) } returns Unit
+        coEvery { draftDao.getDraftsByPatientId(any()) } returns emptyList()
     }
 
     @AfterEach
@@ -56,6 +63,12 @@ internal class FormTemplateListV2ViewModelTest {
      * can't fast-forward through - so this waits on the StateFlow emission itself instead of
      * relying on advanceUntilIdle(), which would return before that real work finishes.
      */
+    private fun createViewModel(restApi: RestApi) = FormTemplateListV2ViewModel(
+        FormTemplateV2Manager(restApi, templateDao),
+        draftDao,
+        SavedStateHandle(mapOf(FormTemplateListV2Activity.EXTRA_PATIENT_ID to "patient-1"))
+    )
+
     private suspend fun awaitResult(viewModel: FormTemplateListV2ViewModel): FormTemplateListV2State =
         viewModel.state.first { it !is FormTemplateListV2State.Loading }
 
@@ -72,7 +85,7 @@ internal class FormTemplateListV2ViewModelTest {
         }
         mockServer = server
 
-        val viewModel = FormTemplateListV2ViewModel(FormTemplateV2Manager(restApi, templateDao))
+        val viewModel = createViewModel(restApi)
         val state = awaitResult(viewModel)
 
         check(state is FormTemplateListV2State.Success) { "got $state" }
@@ -109,7 +122,7 @@ internal class FormTemplateListV2ViewModelTest {
                 }
             }
             mockServer = server
-            val viewModel = FormTemplateListV2ViewModel(FormTemplateV2Manager(restApi, templateDao))
+            val viewModel = createViewModel(restApi)
             val listState = awaitResult(viewModel)
             check(listState is FormTemplateListV2State.Success) {
                 "got $listState"
@@ -154,7 +167,7 @@ internal class FormTemplateListV2ViewModelTest {
         }
         mockServer = failingServer
 
-        val viewModel = FormTemplateListV2ViewModel(FormTemplateV2Manager(failingRestApi, templateDao))
+        val viewModel = createViewModel(failingRestApi)
         val state = awaitResult(viewModel)
 
         check(state is FormTemplateListV2State.Success) { "got $state, expected cached templates" }
@@ -174,6 +187,44 @@ internal class FormTemplateListV2ViewModelTest {
     }
 
     @Test
+    fun `opening a form uses the patient's current draft from any version of the same form`() =
+        runTest(testDispatcher) {
+            val draftTemplate = Gson().fromJson(TEMPLATE_DETAIL_JSON, FormTemplateV2::class.java)
+            val newerTemplate = draftTemplate.copy(id = "template-2", version = 2)
+            val otherFormTemplate = draftTemplate.copy(
+                id = "template-3",
+                classification = draftTemplate.classification.copy(id = "class-2")
+            )
+            val (_, sharedPreferences) = MockDependencyUtils.createMockSharedPreferences()
+            val (restApi, server) = MockWebServerUtils.createRestApiWithServerBlock(sharedPreferences) {
+                dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(500)
+                }
+            }
+            mockServer = server
+            val viewModel = createViewModel(restApi)
+            data class Case(val name: String, val drafts: List<FormV2Draft>, val expectedTemplateId: String)
+            val cases = listOf(
+                Case(
+                    name = "patient has a draft of an older version",
+                    drafts = listOf(draft(otherFormTemplate), draft(draftTemplate)),
+                    expectedTemplateId = draftTemplate.id
+                ),
+                Case(
+                    name = "patient has a draft of another form only",
+                    drafts = listOf(draft(otherFormTemplate)),
+                    expectedTemplateId = newerTemplate.id
+                ),
+            )
+
+            for (case in cases) {
+                coEvery { draftDao.getDraftsByPatientId("patient-1") } returns case.drafts
+
+                assertEquals(case.expectedTemplateId, viewModel.findTemplateIdToOpen(newerTemplate), case.name)
+            }
+        }
+
+    @Test
     fun `loadTemplates shows an error when the network fails and there is no cache`() = runTest(testDispatcher) {
         val (_, sharedPreferences) = MockDependencyUtils.createMockSharedPreferences()
         val (restApi, server) = MockWebServerUtils.createRestApiWithServerBlock(sharedPreferences) {
@@ -183,11 +234,21 @@ internal class FormTemplateListV2ViewModelTest {
         }
         mockServer = server
 
-        val viewModel = FormTemplateListV2ViewModel(FormTemplateV2Manager(restApi, templateDao))
+        val viewModel = createViewModel(restApi)
         val state = awaitResult(viewModel)
 
         check(state is FormTemplateListV2State.Error) { "got $state" }
     }
+
+    private fun draft(template: FormTemplateV2) = FormV2Draft(
+        patientId = "patient-1",
+        formTemplateId = template.id,
+        formTemplateVersion = template.version,
+        formTemplate = template,
+        answers = emptyList(),
+        createdAt = 1,
+        updatedAt = 1
+    )
 
     companion object {
         private const val TEMPLATE_LIST_JSON = """

@@ -81,8 +81,11 @@ class FormTemplateListV2Activity : AppCompatActivity() {
                             }
                             fetch.setOnClickListener {
                                 val selectedLanguage = viewModel.selectedLanguage ?: return@setOnClickListener
-                                startActivity(FormV2RenderingActivity.makeIntent(this@FormTemplateListV2Activity,
-                                    template.id, intent.getStringExtra(EXTRA_PATIENT_ID), selectedLanguage))
+                                lifecycleScope.launch {
+                                    val templateId = viewModel.findTemplateIdToOpen(template)
+                                    startActivity(FormV2RenderingActivity.makeIntent(this@FormTemplateListV2Activity,
+                                        templateId, intent.getStringExtra(EXTRA_PATIENT_ID), selectedLanguage))
+                                }
                             }
                         } else if (state is FormTemplateDetailV2State.Error) {
                             detailError.text = getString(R.string.form_template_v2_error, state.message)

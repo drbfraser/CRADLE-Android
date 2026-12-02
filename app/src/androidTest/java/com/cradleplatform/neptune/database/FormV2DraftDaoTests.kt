@@ -8,6 +8,7 @@ import com.cradleplatform.neptune.model.AnswerV2
 import com.cradleplatform.neptune.model.FormAnswerV2
 import com.cradleplatform.neptune.model.FormClassificationV2
 import com.cradleplatform.neptune.model.FormTemplateV2
+import com.cradleplatform.neptune.model.FormTemplateV2Entity
 import com.cradleplatform.neptune.model.FormV2Draft
 import com.cradleplatform.neptune.model.Patient
 import kotlinx.coroutines.async
@@ -133,6 +134,22 @@ class FormV2DraftDaoTests {
         } catch (_: SQLiteConstraintException) {
             assertEquals(0, countDrafts())
         }
+    }
+
+    @Test
+    fun templateSyncKeepsTheOldTemplateAndTheDraftSnapshot() = runBlocking {
+        val templateDao = database.formTemplateV2Dao()
+        val oldDraft = draft()
+        val oldTemplate = oldDraft.formTemplate
+        val newTemplate = oldTemplate.copy(id = "template-2", version = 2)
+        templateDao.replaceAvailableTemplates(listOf(FormTemplateV2Entity(oldTemplate.id, oldTemplate)))
+        database.formV2DraftDao().upsert(oldDraft)
+
+        templateDao.replaceAvailableTemplates(listOf(FormTemplateV2Entity(newTemplate.id, newTemplate)))
+
+        assertEquals(listOf(newTemplate), templateDao.getAvailableTemplates().map { it.template })
+        assertEquals(oldTemplate, templateDao.getTemplate(oldTemplate.id)?.template)
+        assertEquals(oldDraft, database.formV2DraftDao().getDraft("patient-1", oldTemplate.id))
     }
 
     private fun openDatabase(): CradleDatabase = Room.databaseBuilder(

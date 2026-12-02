@@ -120,6 +120,26 @@ class FormTemplateV2Manager @Inject constructor(
         NetworkResult.NetworkException(exception)
     }
 
+    suspend fun hasNewerTemplate(template: FormTemplateV2): Boolean {
+        val classificationId = template.classification.id ?: return false
+        val availableTemplates = try {
+            formTemplateDao.getAvailableTemplates()
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(javaClass.simpleName, "Failed to check for a newer V2 template", exception)
+            return false
+        }
+
+        for (available in availableTemplates) {
+            val isSameForm = available.template.classification.id == classificationId
+            if (isSameForm && available.template.version > template.version) {
+                return true
+            }
+        }
+        return false
+    }
+
     suspend fun cacheTemplate(template: FormTemplateV2) {
         val languages = template.availableLanguages
             ?: formTemplateDao.getTemplate(template.id)?.template?.availableLanguages

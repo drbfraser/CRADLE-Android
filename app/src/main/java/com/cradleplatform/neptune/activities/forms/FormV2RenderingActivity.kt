@@ -26,6 +26,7 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.descendants
+import androidx.core.view.isVisible
 import androidx.core.widget.addTextChangedListener
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -422,6 +423,8 @@ class FormV2RenderingActivity : AppCompatActivity() {
     private fun render(state: FormV2RenderingState) {
         val content = findViewById<LinearLayout>(R.id.form_v2_content)
         val status = findViewById<TextView>(R.id.form_v2_status)
+        val newerTemplateNotice = findViewById<TextView>(R.id.form_v2_newer_template_notice)
+        newerTemplateNotice.isVisible = false
         content.removeAllViews()
         disabledInputs.clear()
         questionContainers.clear()
@@ -434,8 +437,12 @@ class FormV2RenderingActivity : AppCompatActivity() {
             FormV2RenderingState.Loading -> status.text = getString(R.string.form_v2_rendering_loading)
             is FormV2RenderingState.Error -> status.text = state.message
             is FormV2RenderingState.Success -> {
-                supportActionBar?.title = state.template.classification.name.getTranslation(viewModel.language)
-                    ?: getString(R.string.create_new_form)
+                val formName = state.template.classification.name.getTranslation(viewModel.language)
+                supportActionBar?.title = formName ?: getString(R.string.create_new_form)
+                if (state.hasNewerTemplate) {
+                    newerTemplateNotice.text = getString(R.string.form_v2_newer_template_notice, formName.orEmpty())
+                    newerTemplateNotice.isVisible = true
+                }
                 status.text = ""
                 var questionNumber = 0
                 state.template.questions.orEmpty().sortedBy { it.order }.forEach { question ->
