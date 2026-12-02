@@ -22,6 +22,7 @@ import com.cradleplatform.neptune.model.FormV2AnswerState
 import com.cradleplatform.neptune.model.FormV2SubmissionComparison
 import com.cradleplatform.neptune.model.FormV2SubmissionValidationResult
 import com.cradleplatform.neptune.model.FormV2SubmissionValidator
+import com.cradleplatform.neptune.model.FormV2Visibility
 import com.cradleplatform.neptune.model.ReplaceFormRequestBodyV2
 import com.cradleplatform.neptune.model.ReplacementFormAnswerV2
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -115,6 +116,8 @@ class FormV2RenderingViewModel @Inject constructor(
     private var hasSubmitted = false
     private var submissionId: String? = null
     private var submissionTimeZoneId: String? = null
+    private val answerTimeZone: TimeZone
+        get() = submissionTimeZoneId?.let(TimeZone::getTimeZone) ?: TimeZone.getDefault()
     private var savedAnswers: Map<String, AnswerV2> = emptyMap()
     private var savedLanguage: String = selectedLanguage
     var hasSavedDraft: Boolean = false
@@ -231,15 +234,15 @@ class FormV2RenderingViewModel @Inject constructor(
         }
     }
 
-    fun revalidateQuestion(questionId: String?) {
+    fun refreshValidationError() {
         val error = _submissionState.value as? FormV2SubmissionState.ValidationError ?: return
-        if (questionId == null || error.questionId != questionId) return
-        val template = (_state.value as? FormV2RenderingState.Success)?.template ?: return
-        val question = template.questions.orEmpty().firstOrNull { it.id == questionId } ?: return
+        val questionId = error.questionId ?: return
+        val template = loadedTemplate ?: return
         val result = FormV2SubmissionValidator.validate(
-            template.copy(questions = listOf(question)),
-            answerState.toFormAnswers().filter { it.questionId == questionId },
-            timeZone = submissionTimeZoneId?.let(TimeZone::getTimeZone) ?: TimeZone.getDefault()
+            template,
+            answerState.toFormAnswers(),
+            timeZone = answerTimeZone,
+            onlyQuestionId = questionId
         )
         _submissionState.value = when (result) {
             is FormV2SubmissionValidationResult.Success -> FormV2SubmissionState.Idle
@@ -247,6 +250,10 @@ class FormV2RenderingViewModel @Inject constructor(
                 error.copy(questionId = result.questionId, message = result.message)
         }
     }
+
+    fun getVisibleQuestionIds(): Set<String> = FormV2Visibility.getVisibleQuestionIds(
+        loadedTemplate?.questions.orEmpty(), answerState.toFormAnswers(), answerTimeZone
+    )
 
     fun deleteDraft(): Job? {
         if (!canDeleteDraft) return null
@@ -279,7 +286,7 @@ class FormV2RenderingViewModel @Inject constructor(
         val template = loadedTemplate ?: return
         val draftAnswers = answerState.toFormAnswers()
         val retrying = submissionId != null
-        val timeZone = submissionTimeZoneId?.let(TimeZone::getTimeZone) ?: TimeZone.getDefault()
+        val timeZone = answerTimeZone
         val newAnswers = if (!retrying) validateAnswers(template, draftAnswers, timeZone) ?: return else null
 
         _submissionState.value = FormV2SubmissionState.Submitting

@@ -1,9 +1,6 @@
 package com.cradleplatform.neptune.model
 
-import java.text.ParsePosition
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Locale
 import java.util.TimeZone
 
 sealed class FormV2SubmissionValidationResult {
@@ -17,6 +14,7 @@ object FormV2SubmissionValidator {
         answers: List<FormAnswerV2>,
         nowSeconds: Long = System.currentTimeMillis() / 1000,
         timeZone: TimeZone = TimeZone.getDefault(),
+        onlyQuestionId: String? = null,
     ): FormV2SubmissionValidationResult {
         val questions = template.questions.orEmpty()
         val duplicateQuestionId = questions.mapNotNull { it.id }
@@ -46,8 +44,12 @@ object FormV2SubmissionValidator {
             }
         if (structuralError != null) return structuralError
 
+        val visibleQuestionIds = FormV2Visibility.getVisibleQuestionIds(questions, answers, timeZone)
+        val questionsToValidate = questions.sortedBy { it.order }
+            .filter { it.id == null || it.id in visibleQuestionIds }
+            .filter { onlyQuestionId == null || it.id == onlyQuestionId }
         val submissionAnswers = mutableListOf<FormAnswerV2>()
-        for (question in questions.sortedBy { it.order }) {
+        for (question in questionsToValidate) {
             val templateError = validateQuestion(question)
             if (templateError != null) {
                 return FormV2SubmissionValidationResult.Error(question.id, templateError)
@@ -75,8 +77,9 @@ object FormV2SubmissionValidator {
                 return FormV2SubmissionValidationResult.Error(question.id, error)
             }
             if (question.questionType == QuestionTypeEnum.DATE || question.questionType == QuestionTypeEnum.DATETIME) {
-                val seconds = dateToSeconds(answer.dateAnswer.orEmpty(), question.questionType, timeZone)
-                    ?: return FormV2SubmissionValidationResult.Error(question.id, "Date or time is invalid.")
+                val seconds = FormV2DateParser.dateToSeconds(
+                    answer.dateAnswer.orEmpty(), question.questionType, timeZone
+                ) ?: return FormV2SubmissionValidationResult.Error(question.id, "Date or time is invalid.")
 
                 val comparisonSeconds = if (question.questionType == QuestionTypeEnum.DATE) {
                     Calendar.getInstance(timeZone).apply {
@@ -109,7 +112,6 @@ object FormV2SubmissionValidator {
 
     private fun validateQuestion(question: FormTemplateQuestionV2): String? = when {
         question.id.isNullOrBlank() -> "Template question has no ID."
-        !question.visibleCondition.isNullOrEmpty() -> "Conditional questions are not supported by this V2 renderer yet."
         question.questionType == QuestionTypeEnum.CATEGORY && question.required ->
             "Category headings cannot require an answer."
         question.questionType == QuestionTypeEnum.TIME && question.required ->
@@ -170,18 +172,5 @@ object FormV2SubmissionValidator {
             selectedIndices.any { it !in question.mcOptions.orEmpty().indices } -> "Selected option does not exist."
             else -> null
         }
-    }
-
-    private fun dateToSeconds(value: String, type: QuestionTypeEnum, timeZone: TimeZone): Long? {
-        val pattern = if (type == QuestionTypeEnum.DATE) "yyyy-MM-dd" else "yyyy-MM-dd HH:mm"
-        val format = SimpleDateFormat(pattern, Locale.ROOT).apply {
-            isLenient = false
-            this.timeZone = timeZone
-        }
-        val position = ParsePosition(0)
-        val date = format.parse(value, position) ?: return null
-        // Reject partial input, normalized dates, and nonexistent local DST times
-        if (position.index != value.length || format.format(date) != value) return null
-        return date.time / 1000
     }
 }
