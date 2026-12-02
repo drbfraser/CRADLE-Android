@@ -70,6 +70,16 @@ class DraftFormsV2ViewModel @Inject constructor(
         }
     }
 
+    suspend fun deleteDraft(draft: FormV2Draft): Boolean = try {
+        // The existing Room flow refreshes both patient-specific and dashboard lists.
+        formV2DraftDao.deleteDraft(draft.patientId, draft.formTemplateId)
+        true
+    } catch (exception: CancellationException) {
+        throw exception
+    } catch (exception: Exception) {
+        false
+    }
+
     companion object {
         const val EXTRA_PATIENT_ID = "form_v2_draft_patient_id"
     }

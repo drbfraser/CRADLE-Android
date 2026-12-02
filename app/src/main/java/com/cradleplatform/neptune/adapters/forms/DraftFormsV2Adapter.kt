@@ -43,6 +43,8 @@ class DraftFormsV2Adapter(
 
     override fun getItemCount(): Int = drafts.size
 
+    fun getDraftAtPosition(position: Int): FormV2Draft? = drafts.getOrNull(position)
+
     class DraftViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val formName: TextView = view.findViewById(R.id.form_name)
         val patientInfo: TextView = view.findViewById(R.id.form_draft_patient_info)
