@@ -189,7 +189,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
             true
         }
         R.id.formUpdate -> {
-            if (viewModel.canSubmit && !isLeavingForm) submitForm()
+            if (viewModel.canSubmit && !isLeavingForm) showFormSubmissionModeDialog()
             true
         }
         R.id.formDelete -> {
@@ -215,8 +215,10 @@ class FormV2RenderingActivity : AppCompatActivity() {
             }
         }
 
-        builder.setNeutralButton(R.string.form_v2_save_and_send_later) { _, _ ->
-            saveDraftAndLeave()
+        if (!viewModel.isEditingSubmission) {
+            builder.setNeutralButton(R.string.form_v2_save_and_send_later) { _, _ ->
+                saveDraftAndLeave()
+            }
         }
         builder.setNegativeButton(R.string.SMS) { _, _ ->
             submitForm(Protocol.SMS)
@@ -285,17 +287,24 @@ class FormV2RenderingActivity : AppCompatActivity() {
             FormV2SubmissionErrorType.AUTH_ERROR -> R.string.form_submission_auth_error_message
             FormV2SubmissionErrorType.PERMISSION_ERROR -> R.string.form_v2_submission_permission_error_message
         }
+        val editMessageRes = if (viewModel.isEditingSubmission) when (errorType) {
+            FormV2SubmissionErrorType.NETWORK_ERROR -> R.string.form_v2_update_network_error
+            FormV2SubmissionErrorType.SMS_RELAY_MISSING -> R.string.form_v2_update_sms_relay_missing
+            FormV2SubmissionErrorType.SMS_PERMISSION_MISSING -> R.string.form_v2_update_sms_permission_missing
+            FormV2SubmissionErrorType.SMS_TIMEOUT -> R.string.form_v2_update_sms_timeout
+            else -> messageRes
+        } else messageRes
         val builder = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.form_submission_error_title)
             .setIcon(R.drawable.ic_baseline_warning_24)
-            .setMessage(messageRes)
+            .setMessage(editMessageRes)
         if (errorType == FormV2SubmissionErrorType.SERVER_ERROR ||
             errorType == FormV2SubmissionErrorType.NETWORK_ERROR ||
             errorType == FormV2SubmissionErrorType.SMS_TIMEOUT
         ) {
             builder.setPositiveButton(R.string.form_submission_retry) { _, _ -> submitForm() }
         }
-        if (errorType != FormV2SubmissionErrorType.AUTH_ERROR) {
+        if (!viewModel.isEditingSubmission && errorType != FormV2SubmissionErrorType.AUTH_ERROR) {
             builder.setNeutralButton(R.string.form_submission_save_draft) { _, _ ->
                 saveDraftAndLeave()
             }

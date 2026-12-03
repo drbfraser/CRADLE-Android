@@ -354,12 +354,12 @@ class FormV2RenderingViewModel @Inject constructor(
         private set
 
     fun submitForm(protocol: Protocol = Protocol.HTTP) {
+        if (!canSubmit) return
+        lastSubmissionProtocol = protocol
         if (isEditingSubmission) {
             updateSubmittedForm()
             return
         }
-        if (!canSubmit) return
-        lastSubmissionProtocol = protocol
         _submissionConflict.value = null
         val patient = patientId?.takeIf { it.isNotBlank() } ?: return
         val template = loadedTemplate ?: return
@@ -477,7 +477,9 @@ class FormV2RenderingViewModel @Inject constructor(
                     expectedRevision = expectedRevision,
                     answers = answers.map { ReplacementFormAnswerV2(it.questionId, it.answer) }
                 )
-                when (val result = restApi.putFormSubmissionV2(requireNotNull(existing.id), replacement)) {
+                when (val result = restApi.putFormSubmissionV2(
+                    requireNotNull(existing.id), replacement, lastSubmissionProtocol
+                )) {
                     is NetworkResult.Success -> {
                         require(result.value.id == existing.id &&
                             result.value.patientId == existing.patientId &&
@@ -497,12 +499,14 @@ class FormV2RenderingViewModel @Inject constructor(
                             reportEditHttpError(result.statusCode)
                         }
                     }
-                    is NetworkResult.NetworkException -> _submissionState.value = FormV2SubmissionState.Error(
-                        result.cause.message ?: "Network error"
+                    is NetworkResult.NetworkException -> reportSubmissionError(
+                        result.cause.message ?: "Network error", networkErrorType(result.cause)
                     )
                 }
             } catch (exception: CancellationException) {
                 throw exception
+            } catch (exception: IOException) {
+                reportSubmissionError(exception.message ?: "Network error", networkErrorType(exception))
             } catch (exception: Exception) {
                 Log.e(javaClass.simpleName, "Failed to update submitted V2 form", exception)
                 _submissionState.value = FormV2SubmissionState.Error(
@@ -518,7 +522,7 @@ class FormV2RenderingViewModel @Inject constructor(
         template: FormTemplateV2,
         timeZone: TimeZone
     ) {
-        when (val result = restApi.getFormSubmissionV2(requireNotNull(request.id))) {
+        when (val result = restApi.getFormSubmissionV2(requireNotNull(request.id), lastSubmissionProtocol)) {
             is NetworkResult.Success -> {
                 val server = result.value
                 when {
@@ -568,7 +572,9 @@ class FormV2RenderingViewModel @Inject constructor(
                     requireNotNull(conflict.server.revision),
                     conflict.request.answers.map { ReplacementFormAnswerV2(it.questionId, it.answer) }
                 )
-                when (val result = restApi.putFormSubmissionV2(requireNotNull(conflict.request.id), replacement)) {
+                when (val result = restApi.putFormSubmissionV2(
+                    requireNotNull(conflict.request.id), replacement, lastSubmissionProtocol
+                )) {
                     is NetworkResult.Success -> {
                         require(result.value.id == conflict.request.id &&
                             result.value.patientId == conflict.request.patientId &&
@@ -598,9 +604,7 @@ class FormV2RenderingViewModel @Inject constructor(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: IOException) {
-                _submissionState.value = FormV2SubmissionState.Error(
-                    exception.message ?: "Network error while updating the form."
-                )
+                reportSubmissionError(exception.message ?: "Network error", networkErrorType(exception))
             } catch (exception: Exception) {
                 Log.e(javaClass.simpleName, "Failed to resolve submitted V2 form edit", exception)
                 _submissionState.value = FormV2SubmissionState.Error(

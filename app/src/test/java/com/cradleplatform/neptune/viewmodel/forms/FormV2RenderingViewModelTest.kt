@@ -345,6 +345,48 @@ internal class FormV2RenderingViewModelTest {
     }
 
     @Test
+    fun `SMS edit retry and conflict confirmation keep the selected protocol`() = runTest(testDispatcher) {
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+            NetworkResult.Success(editableSubmission(), 200)
+        coEvery { restApi.putFormSubmissionV2(any(), any(), Protocol.SMS) } throws SMSTimeoutException("Timeout")
+        coEvery { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) } returns
+            NetworkResult.Success(editableSubmission("Server change", revision = 4), 200)
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+        val error = backgroundScope.async { viewModel.submissionErrors.first() }
+        viewModel.submitForm(Protocol.SMS)
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Error("Timeout"), viewModel.submissionState.value)
+        assertTrue(error.isCompleted)
+        assertEquals(FormV2SubmissionErrorType.SMS_TIMEOUT, error.await())
+        assertEquals("Changed", viewModel.answerState.getAnswer("q1")?.textAnswer)
+        assertTrue(viewModel.canSubmit)
+        assertFalse(viewModel.canSaveDraft)
+        coEvery { restApi.putFormSubmissionV2(any(), any(), Protocol.SMS) } returnsMany listOf(
+            NetworkResult.Failure(ByteArray(0), 409),
+            NetworkResult.Success(submission().copy(revision = 5), 200)
+        )
+        viewModel.submitForm(viewModel.lastSubmissionProtocol)
+        runCurrent()
+        assertEquals(4L, viewModel.editSubmissionConflict.value?.server?.revision)
+        viewModel.confirmEditSubmissionUpdate()
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+        coVerify(exactly = 3) { restApi.putFormSubmissionV2("submission-1", any(), Protocol.SMS) }
+        coVerify(exactly = 1) {
+            restApi.putFormSubmissionV2("submission-1", match { it.expectedRevision == 4L }, Protocol.SMS)
+        }
+        coVerify(exactly = 1) { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) }
+        coVerify(exactly = 0) { restApi.putFormSubmissionV2(any(), any(), Protocol.HTTP) }
+        coVerify(exactly = 0) { restApi.getFormSubmissionV2(any(), Protocol.HTTP) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
     fun `editing conflict retries do not overwrite a newer server revision automatically`() = runTest(testDispatcher) {
         coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
             NetworkResult.Success(editableSubmission(), 200),
