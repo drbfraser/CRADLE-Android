@@ -742,6 +742,11 @@
     <string name="form_template_detail_v2_error">Couldn\'t load this template: %1$s</string>
     <string name="form_v2_start_button">Start V2 form</string>
     <string name="create_new_form_v2">Create new form (V2)</string>
+    <string name="form_v2_newer_template_notice">This draft uses an older version of %1$s. It will still submit correctly. To use the newest version, go back and start a new form.</string>
+    <string name="form_v2_older_draft_title">Newer form version available</string>
+    <string name="form_v2_older_draft_message">This patient has a saved draft of %1$s (version %2$d). Version %3$d is now available. Starting a new form does not delete the draft.</string>
+    <string name="form_v2_older_draft_continue">Continue draft (v%1$d)</string>
+    <string name="form_v2_older_draft_start_new">Start new form (v%1$d)</string>
     <string name="form_v2_rendering_loading">Loading V2 form…</string>
     <string name="form_v2_rendering_string_hint">Enter answer</string>
     <string name="form_v2_rendering_date_hint">Choose date</string>
@@ -878,6 +883,7 @@
     <string name="draft_forms_v2_empty_all">No V2 draft forms saved on this device.</string>
     <string name="draft_forms_v2_load_error">Couldn\'t load V2 drafts. Please try again.</string>
     <string name="form_v2_draft_last_edited">Last edited: %1$s</string>
+    <string name="form_v2_draft_name_with_version">%1$s (v%2$d)</string>
     <string name="form_v2_conflict_title">Review form changes</string>
     <string name="form_v2_conflict_message">This form is already submitted with different answers. Updating replaces its answers with your draft, including any cleared optional answers. Review the changes below.</string>
     <string name="form_v2_conflict_answer_pair">%1$s\nServer: %2$s\nYour draft: %3$s</string>

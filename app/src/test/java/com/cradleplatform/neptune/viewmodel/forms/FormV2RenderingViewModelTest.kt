@@ -73,6 +73,7 @@ internal class FormV2RenderingViewModelTest {
         coEvery { submissionManager.cacheSubmittedForm(any(), any(), any()) } returns Unit
         coEvery { templateDao.getTemplate(any()) } returns null
         coEvery { templateDao.saveTemplate(any()) } returns Unit
+        coEvery { templateDao.getAvailableTemplates() } returns emptyList()
         coEvery { restApi.getFormTemplateV2("template-1") } returns NetworkResult.Success(template(), 200)
         coEvery { restApi.getFormTemplateLanguagesV2("template-1") } returns NetworkResult.Success(
             FormTemplateLanguagesV2Response(listOf("English", "French", "swahili")), 200
@@ -489,6 +490,55 @@ internal class FormV2RenderingViewModelTest {
             viewModel.answerState.removeAnswer("q1")
             assertTrue(viewModel.hasUnsavedChanges)
             coVerify(exactly = 0) { restApi.getFormTemplateV2("template-1") }
+        }
+
+    @Test
+    fun `reopened draft shows the newer template notice only when its form has a newer cached version`() =
+        runTest(testDispatcher) {
+            val draftTemplate = template()
+            coEvery { draftDao.getDraft("patient-1", "template-1") } returns FormV2Draft(
+                patientId = "patient-1",
+                formTemplateId = "template-1",
+                formTemplateVersion = draftTemplate.version,
+                formTemplate = draftTemplate,
+                answers = emptyList(),
+                createdAt = 1,
+                updatedAt = 1
+            )
+            val otherForm = draftTemplate.classification.copy(id = "class-2")
+            data class Case(val name: String, val availableTemplate: FormTemplateV2, val expectedNotice: Boolean)
+            val cases = listOf(
+                Case(
+                    name = "same form has a newer version",
+                    availableTemplate = draftTemplate.copy(id = "template-2", version = 2),
+                    expectedNotice = true
+                ),
+                Case(
+                    name = "draft version is still the newest",
+                    availableTemplate = draftTemplate,
+                    expectedNotice = false
+                ),
+                Case(
+                    name = "only another form has a newer version",
+                    availableTemplate = draftTemplate.copy(id = "template-3", version = 2, classification = otherForm),
+                    expectedNotice = false
+                ),
+            )
+
+            for (case in cases) {
+                coEvery { templateDao.getAvailableTemplates() } returns listOf(
+                    FormTemplateV2Entity(case.availableTemplate.id, case.availableTemplate, availableForNewForms = true)
+                )
+
+                val viewModel = createViewModel()
+                runCurrent()
+
+                assertEquals(
+                    FormV2RenderingState.Success(draftTemplate, hasNewerTemplate = case.expectedNotice),
+                    viewModel.state.value,
+                    case.name
+                )
+            }
         }
 
     @Test

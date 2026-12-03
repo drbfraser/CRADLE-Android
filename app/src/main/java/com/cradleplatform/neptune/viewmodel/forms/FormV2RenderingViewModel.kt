@@ -50,7 +50,10 @@ import javax.inject.Inject
  */
 sealed class FormV2RenderingState {
     object Loading : FormV2RenderingState()
-    data class Success(val template: FormTemplateV2) : FormV2RenderingState()
+    data class Success(
+        val template: FormTemplateV2,
+        val hasNewerTemplate: Boolean = false
+    ) : FormV2RenderingState()
     data class Error(val message: String) : FormV2RenderingState()
 }
 
@@ -168,7 +171,10 @@ class FormV2RenderingViewModel @Inject constructor(
             if (savedDraft != null) {
                 loadedTemplate = savedDraft.formTemplate
                 restoreDraft(savedDraft)
-                _state.value = FormV2RenderingState.Success(savedDraft.formTemplate)
+                _state.value = FormV2RenderingState.Success(
+                    savedDraft.formTemplate,
+                    hasNewerTemplate = formTemplateManager.hasNewerTemplate(savedDraft.formTemplate)
+                )
                 return@launch
             }
 
