@@ -746,7 +746,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
     private fun openSmsTransmissionDialog() {
         if (smsTransmissionDialog?.isAdded == true) return
-        val dialog = SmsTransmissionDialogFragment().apply{
+        val dialog = SmsTransmissionDialogFragment().apply {
             onDismissListener = {
                 if (viewModel.submissionState.value == FormV2SubmissionState.Submitting) {
                     viewModel.cancelSubmission()
