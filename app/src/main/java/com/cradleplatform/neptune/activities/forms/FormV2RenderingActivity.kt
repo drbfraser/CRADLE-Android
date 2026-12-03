@@ -46,6 +46,7 @@ import com.cradleplatform.neptune.viewmodel.forms.FormV2RenderingState
 import com.cradleplatform.neptune.viewmodel.forms.FormV2RenderingViewModel
 import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionState
 import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionErrorType
+import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionConflict
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.cradleplatform.neptune.http_sms_service.sms.ui.SmsTransmissionDialogFragment
 import dagger.hilt.android.AndroidEntryPoint
@@ -71,6 +72,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
     private var highlightedQuestionId: String? = null
     private var isLeavingForm = false
     private var submissionErrorDialog: AlertDialog? = null
+    private var submissionConflictDialog: AlertDialog? = null
     private var navigationDialog: AlertDialog? = null
     private var submissionModeDialog: android.app.AlertDialog? = null
     private var draftDeleteDialog: android.app.AlertDialog? = null
@@ -117,6 +119,9 @@ class FormV2RenderingActivity : AppCompatActivity() {
                     viewModel.submissionErrors.collectLatest { showSubmissionErrorDialog(it) }
                 }
                 launch {
+                    viewModel.submissionConflict.collectLatest { showSubmissionConflict(it) }
+                }
+                launch {
                     viewModel.draftDeleteState.collectLatest { state -> renderDraftDeleteState(state) }
                 }
             }
@@ -130,6 +135,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        submissionConflictDialog?.dismiss()
         submissionErrorDialog?.dismiss()
         navigationDialog?.dismiss()
         submissionModeDialog?.dismiss()
@@ -253,6 +259,9 @@ class FormV2RenderingActivity : AppCompatActivity() {
         val messageRes = when (errorType) {
             FormV2SubmissionErrorType.SERVER_ERROR -> R.string.form_submission_server_error_message
             FormV2SubmissionErrorType.NETWORK_ERROR -> R.string.form_submission_network_error_message
+            FormV2SubmissionErrorType.SMS_RELAY_MISSING -> R.string.form_v2_sms_relay_missing
+            FormV2SubmissionErrorType.SMS_PERMISSION_MISSING -> R.string.form_v2_sms_permission_missing
+            FormV2SubmissionErrorType.SMS_TIMEOUT -> R.string.form_v2_sms_timeout
             FormV2SubmissionErrorType.AUTH_ERROR -> R.string.form_submission_auth_error_message
             FormV2SubmissionErrorType.PERMISSION_ERROR -> R.string.form_v2_submission_permission_error_message
         }
@@ -261,7 +270,8 @@ class FormV2RenderingActivity : AppCompatActivity() {
             .setIcon(R.drawable.ic_baseline_warning_24)
             .setMessage(messageRes)
         if (errorType == FormV2SubmissionErrorType.SERVER_ERROR ||
-            errorType == FormV2SubmissionErrorType.NETWORK_ERROR
+            errorType == FormV2SubmissionErrorType.NETWORK_ERROR ||
+            errorType == FormV2SubmissionErrorType.SMS_TIMEOUT
         ) {
             builder.setPositiveButton(R.string.form_submission_retry) { _, _ -> submitForm() }
         }
@@ -273,6 +283,26 @@ class FormV2RenderingActivity : AppCompatActivity() {
         builder.setNegativeButton(R.string.cancel, null)
         submissionErrorDialog?.dismiss()
         submissionErrorDialog = builder.show()
+    }
+
+    private fun showSubmissionConflict(conflict: FormV2SubmissionConflict?) {
+        submissionConflictDialog?.dismiss()
+        submissionConflictDialog = null
+        if (conflict == null || isLeavingForm || isFinishing) return
+        val template = (viewModel.state.value as? FormV2RenderingState.Success)?.template ?: return
+        submissionConflictDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.form_v2_conflict_title)
+            .setMessage(FormV2ConflictMessage.build(this, conflict, template))
+            .setPositiveButton(R.string.form_v2_conflict_update) { _, _ ->
+                viewModel.confirmSubmissionUpdate()
+                highlightedQuestionId = null
+                renderSubmissionState(viewModel.submissionState.value)
+            }
+            .setNegativeButton(R.string.form_v2_conflict_keep_draft) { _, _ ->
+                viewModel.cancelSubmissionUpdate()
+            }
+            .setOnCancelListener { viewModel.cancelSubmissionUpdate() }
+            .show()
     }
 
     private fun saveDraftAndLeave() {

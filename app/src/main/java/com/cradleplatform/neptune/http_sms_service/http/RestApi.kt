@@ -35,6 +35,7 @@ import com.cradleplatform.neptune.model.FormTemplateListV2Response
 import com.cradleplatform.neptune.model.FormTemplateLanguagesV2Response
 import com.cradleplatform.neptune.model.FormTemplateV2
 import com.cradleplatform.neptune.model.UpdateFormRequestBodyV2
+import com.cradleplatform.neptune.model.ReplaceFormRequestBodyV2
 import com.cradleplatform.neptune.model.GlobalPatient
 import com.cradleplatform.neptune.model.HealthFacility
 import com.cradleplatform.neptune.model.Patient
@@ -1049,6 +1050,53 @@ class RestApi(
         }
     }
 
+    private suspend inline fun <reified T> requestFormV2BySms(
+        method: Http.Method,
+        url: String,
+        body: ByteArray = "{}".toByteArray(),
+        noinline decoder: (String) -> NetworkResult<T>
+    ): NetworkResult<T> = withContext(IO) {
+        val relayPhoneNumber = sharedPreferences.getString(
+            UserViewModel.RELAY_PHONE_NUMBER,
+            null
+        )
+        if (relayPhoneNumber.isNullOrBlank()) {
+            return@withContext NetworkResult.NetworkException(
+                SmsSetupException(SmsSetupException.Reason.MISSING_RELAY)
+            )
+        }
+        val canSendSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.SEND_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        val canReceiveSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECEIVE_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!canSendSms || !canReceiveSms) {
+            return@withContext NetworkResult.NetworkException(
+                SmsSetupException(SmsSetupException.Reason.MISSING_PERMISSION)
+            )
+        }
+        return@withContext withTimeoutOrNull(SMS_SUBMISSION_TIMEOUT_MS) {
+            handleSmsRequest(method = method, url = url, body = body, responseDecoder = decoder)
+        } ?: NetworkResult.NetworkException(
+            SMSTimeoutException("No confirmed SMS response. Your draft was kept.")
+        )
+    }
+
+    private inline fun <reified T> decodeFormV2SmsResponse(message: String): NetworkResult<T> = try {
+        val response = Gson().fromJson(message, com.cradleplatform.neptune.model.DecryptedSmsResponse::class.java)
+        if (response.code !in 200..299) {
+            NetworkResult.Failure(response.body.toByteArray(), response.code)
+        } else {
+            val value = requireNotNull(Gson().fromJson(response.body, T::class.java))
+            NetworkResult.Success(value, response.code)
+        }
+    } catch (exception: Exception) {
+        NetworkResult.NetworkException(IOException("Invalid SMS response; keep the draft.", exception))
+    }
+
     /** Creates a V2 submission over HTTP or the existing SMS relay. */
     suspend fun postFormSubmissionV2(
         request: CreateFormSubmissionRequestV2,
@@ -1058,29 +1106,9 @@ class RestApi(
         val body = gson.toJson(request).toByteArray()
 
         if (protocol == Protocol.SMS) {
-            if (sharedPreferences.getString(UserViewModel.RELAY_PHONE_NUMBER, null).isNullOrBlank()) {
-                return@withContext NetworkResult.NetworkException(
-                    IOException("Configure the SMS relay phone number first.")
-                )
+            return@withContext requestFormV2BySms(Http.Method.POST, urlManager.formsV2Submissions, body) {
+                SmsFormSubmissionDecoder.decode(it, request)
             }
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) !=
-                PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) !=
-                PackageManager.PERMISSION_GRANTED) {
-                return@withContext NetworkResult.NetworkException(
-                    IOException("SMS sending and receiving permissions are required.")
-                )
-            }
-            return@withContext withTimeoutOrNull(SMS_SUBMISSION_TIMEOUT_MS) {
-                handleSmsRequest(
-                    method = Http.Method.POST,
-                    url = urlManager.formsV2Submissions,
-                    body = body,
-                    responseDecoder = { SmsFormSubmissionDecoder.decode(it, request) }
-                )
-            } ?: NetworkResult.NetworkException(SMSTimeoutException(
-                "No confirmed SMS response. Keep this draft and retry with the same submission ID."
-            ))
         }
 
         http.makeRequest(
@@ -1116,8 +1144,14 @@ class RestApi(
      * V2: Retrieves a form submission with all answers and full question context.
      */
     suspend fun getFormSubmissionV2(
-        formSubmissionId: String
+        formSubmissionId: String,
+        protocol: Protocol = Protocol.HTTP
     ): NetworkResult<FormSubmissionWithAnswersV2> = withContext(IO) {
+        if (protocol == Protocol.SMS) {
+            return@withContext requestFormV2BySms(Http.Method.GET, urlManager.formsV2Submission(formSubmissionId)) {
+                decodeFormV2SmsResponse<FormSubmissionWithAnswersV2>(it)
+            }
+        }
         http.makeRequest(
             method = Http.Method.GET,
             url = urlManager.formsV2Submission(formSubmissionId),
@@ -1140,6 +1174,36 @@ class RestApi(
 
         http.makeRequest(
             method = Http.Method.PATCH,
+            url = urlManager.formsV2Submission(formSubmissionId),
+            headers = makeAuthorizationHeader(),
+            requestBody = buildJsonRequestBody(body),
+            inputStreamReader = { input ->
+                Gson().fromJson(input.bufferedReader(), FormSubmissionV2::class.java)
+            },
+        )
+    }
+
+    /** Replaces the complete answer set if the submission revision still matches. */
+    suspend fun putFormSubmissionV2(
+        formSubmissionId: String,
+        request: ReplaceFormRequestBodyV2,
+        protocol: Protocol = Protocol.HTTP
+    ): NetworkResult<FormSubmissionV2> = withContext(IO) {
+        val gson = GsonBuilder().excludeFieldsWithoutExposeAnnotation().create()
+        val body = gson.toJson(request).toByteArray()
+
+        if (protocol == Protocol.SMS) {
+            return@withContext requestFormV2BySms(
+                Http.Method.PUT,
+                urlManager.formsV2Submission(formSubmissionId),
+                body
+            ) {
+                decodeFormV2SmsResponse<FormSubmissionV2>(it)
+            }
+        }
+
+        http.makeRequest(
+            method = Http.Method.PUT,
             url = urlManager.formsV2Submission(formSubmissionId),
             headers = makeAuthorizationHeader(),
             requestBody = buildJsonRequestBody(body),
@@ -1798,7 +1862,9 @@ class RestApi(
 
                                     PatientSyncField.ERRORS.text -> {
                                         nextToken()
-                                        errors = formatPatientSyncErrors(readValueAsTree())
+                                        errors = formatPatientSyncErrors(
+                                            readValueAsTree(), patientsToUpload
+                                        )
                                     }
                                 }
                             }
@@ -1916,6 +1982,7 @@ class RestApi(
         val url = urlManager.getReadingsSync(lastSyncTimestamp)
 
         var totalReadingsDownloaded = 0
+        var errors: List<SyncError> = emptyList()
 
         val result = when (protocol) {
             Protocol.HTTP -> {
@@ -1943,6 +2010,11 @@ class RestApi(
                                             reportProgressBlock(totalDownloaded, totalDownloaded)
                                         }
                                         readingChannel.close()
+                                    }
+
+                                    ReadingSyncField.ERRORS.text -> {
+                                        nextToken()
+                                        errors = parseSyncErrors(readValueAsTree(), READING_ID_FIELD)
                                     }
                                 }
                             }
@@ -2017,7 +2089,7 @@ class RestApi(
         }
 
         ReadingSyncResult(
-            result, readingsToUpload.size, totalReadingsDownloaded
+            result, readingsToUpload.size, totalReadingsDownloaded, errors
         )
     }
 
@@ -2053,7 +2125,7 @@ class RestApi(
         val url = urlManager.getReferralsSync(lastSyncTimestamp)
 
         var totalReferralsDownloaded = 0
-        var errors: String? = null
+        var errors: List<SyncError> = emptyList()
 
         val result = when (protocol) {
             Protocol.HTTP -> {
@@ -2082,9 +2154,8 @@ class RestApi(
                                     }
 
                                     ReferralSyncField.ERRORS.text -> {
-                                        // TODO: Parse array of objects (refer to issue #62)
                                         nextToken()
-                                        errors = readValueAsTree<JsonNode>().toPrettyString()
+                                        errors = parseSyncErrors(readValueAsTree(), REFERRAL_ID_FIELD)
                                     }
                                 }
                             }
@@ -2128,7 +2199,6 @@ class RestApi(
                         }
 
                         is NetworkResult.Failure -> {
-                            errors = networkResult.body.toString()
                             referralChannel.close(SyncException("failed to download all associated referrals"))
                             NetworkResult.Failure(
                                 networkResult.body, networkResult.statusCode
@@ -2136,7 +2206,6 @@ class RestApi(
                         }
 
                         is NetworkResult.NetworkException -> {
-                            errors = networkResult.cause.toString()
                             referralChannel.close(SyncException("failed to download all associated referrals"))
                             NetworkResult.NetworkException(networkResult.cause)
                         }
@@ -2145,7 +2214,6 @@ class RestApi(
                     newNetworkResult
                 } catch (e: Exception) {
                     val syncException = SyncException("failed to parse all associated referrals")
-                    errors = e.message
 
                     referralChannel.close(syncException)
 
@@ -2671,7 +2739,7 @@ class RestApi(
         val body = createWriter<List<WorkflowInstance>>().writeValueAsBytes(workflowInstancesToUpload)
         val url = urlManager.getWorkflowInstancesSync(lastSyncTimestamp)
         var totalWorkflowInstancesDownloaded = 0
-        var errors: String? = null
+        var errors: List<SyncError> = emptyList()
         var failedParse = false
 
         val result = http.makeRequest(
@@ -2699,7 +2767,7 @@ class RestApi(
 
                             WorkflowInstanceSyncField.ERRORS.text -> {
                                 nextToken()
-                                errors = readValueAsTree<JsonNode>().toPrettyString()
+                                errors = parseSyncErrors(readValueAsTree(), WORKFLOW_INSTANCE_ID_FIELD)
                             }
                         }
                     }
@@ -2805,18 +2873,38 @@ class RestApi(
 
 /**
  * Turns the `errors` array from the patient sync response, e.g.
- * `[{"patientId": "123", "errors": "['Some message.']"}]`, into one readable line per patient:
- * `Patient 123: Some message.` The server sends each message as the string form of a list, so
- * the `['...']` around it is removed.
+ * `[{"patientId": "abc-123", "errors": "['Some message.']"}]`, into one readable line per patient:
+ * `Patient 12345: Some message.` The patient ID means nothing to the user, so each patient is
+ * shown by its patient number, or by its name if it has no number. These come from
+ * [uploadedPatients], since the errors are about the patients that were just uploaded. The server
+ * sends each message as the string form of a list, so the `['...']` around it is removed.
  */
-internal fun formatPatientSyncErrors(errors: JsonNode): String =
+internal fun formatPatientSyncErrors(errors: JsonNode, uploadedPatients: List<Patient>): String =
     errors.joinToString("\n") { error ->
         val patientId = error.path("patientId").asText()
-        val message = error.path("errors").asText()
-            .removeSurrounding("['", "']")
-            .removeSurrounding("[\"", "\"]")
-        "Patient $patientId: $message"
+        val patient = uploadedPatients.find { it.id == patientId }
+        val label = patient?.patientNumber?.takeIf { it.isNotBlank() }
+            ?: patient?.name?.takeIf { it.isNotBlank() }
+            ?: patientId
+        "Patient $label: ${syncErrorMessage(error)}"
     }
+
+internal const val READING_ID_FIELD = "readingId"
+internal const val REFERRAL_ID_FIELD = "referralId"
+internal const val WORKFLOW_INSTANCE_ID_FIELD = "workflowInstanceId"
+
+/**
+ * Reads the `errors` array from a reading, referral or workflow instance sync response, e.g.
+ * `[{"readingId": "abc-123", "errors": "Not authorized to sync this patient."}]`. The [idField] is
+ * the name of the field holding the ID of the record that the server didn't accept.
+ */
+internal fun parseSyncErrors(errors: JsonNode, idField: String): List<SyncError> =
+    errors.map { error -> SyncError(error.path(idField).asText(), syncErrorMessage(error)) }
+
+private fun syncErrorMessage(error: JsonNode): String =
+    error.path("errors").asText()
+        .removeSurrounding("['", "']")
+        .removeSurrounding("[\"", "\"]")
 
 class SyncException(message: String) : IOException(message)
 
