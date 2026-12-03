@@ -6,6 +6,7 @@ import com.cradleplatform.neptune.manager.PatientManager
 import com.cradleplatform.neptune.model.FormV2Draft
 import com.cradleplatform.neptune.model.Patient
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +19,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 
@@ -75,5 +78,26 @@ internal class DraftFormsV2ViewModelTest {
 
         assertNull(state.patientNames)
         assertNull(state.patientNumbers)
+    }
+
+    @Test
+    fun `failed deletion keeps the list available and can be retried for the same draft`() = runTest {
+        val draft = draftFor("uuid-1")
+        every { draft.formTemplateId } returns "template-1"
+        every { draftDao.observeDraftsByPatientId("uuid-1") } returns flowOf(listOf(draft))
+        val viewModel = DraftFormsV2ViewModel(
+            draftDao,
+            patientManager,
+            SavedStateHandle(mapOf(DraftFormsV2ViewModel.EXTRA_PATIENT_ID to "uuid-1"))
+        )
+        val state = awaitSuccess(viewModel)
+        coEvery { draftDao.deleteDraft("uuid-1", "template-1") } throws IllegalStateException("Database unavailable")
+
+        assertFalse(viewModel.deleteDraft(draft))
+        assertEquals(state, viewModel.state.value)
+
+        coEvery { draftDao.deleteDraft("uuid-1", "template-1") } returns 1
+        assertTrue(viewModel.deleteDraft(draft))
+        coVerify(exactly = 2) { draftDao.deleteDraft("uuid-1", "template-1") }
     }
 }

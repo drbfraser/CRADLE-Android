@@ -127,8 +127,6 @@ class RestApi(
         smsReceiver.unregister()
     }
 
-    // Legacy callers complete through their dialog; V2 supplies a decoder and completes
-    // directly on receipt, preserving the destination API's status and body.
     private suspend inline fun <reified T> handleSmsRequest(
         method: Http.Method,
         url: String,
@@ -164,7 +162,6 @@ class RestApi(
                             if (smsStateReporter.statusCode.value != SmsErrorHandler.REQUEST_NUMBER_MISMATCH) {
                                 smsStateReporter.incrementRequestNumber()
                             }
-                            // V2 completes from the API response rather than a dialog button.
                             if (responseDecoder != null) {
                                 val code = smsStateReporter.statusCodeToCollect.value ?: 0
                                 channel.send(if (code in 200..299) {
