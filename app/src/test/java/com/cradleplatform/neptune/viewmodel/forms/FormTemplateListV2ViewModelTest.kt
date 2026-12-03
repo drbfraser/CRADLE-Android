@@ -187,14 +187,15 @@ internal class FormTemplateListV2ViewModelTest {
     }
 
     @Test
-    fun `opening a form uses the patient's current draft from any version of the same form`() =
+    fun `findOlderDraft returns a same-form draft only when the newest version has no draft`() =
         runTest(testDispatcher) {
-            val draftTemplate = Gson().fromJson(TEMPLATE_DETAIL_JSON, FormTemplateV2::class.java)
-            val newerTemplate = draftTemplate.copy(id = "template-2", version = 2)
-            val otherFormTemplate = draftTemplate.copy(
+            val olderTemplate = Gson().fromJson(TEMPLATE_DETAIL_JSON, FormTemplateV2::class.java)
+            val newestTemplate = olderTemplate.copy(id = "template-2", version = 2)
+            val otherFormTemplate = olderTemplate.copy(
                 id = "template-3",
-                classification = draftTemplate.classification.copy(id = "class-2")
+                classification = olderTemplate.classification.copy(id = "class-2")
             )
+            val olderDraft = draft(olderTemplate)
             val (_, sharedPreferences) = MockDependencyUtils.createMockSharedPreferences()
             val (restApi, server) = MockWebServerUtils.createRestApiWithServerBlock(sharedPreferences) {
                 dispatcher = object : Dispatcher() {
@@ -203,24 +204,18 @@ internal class FormTemplateListV2ViewModelTest {
             }
             mockServer = server
             val viewModel = createViewModel(restApi)
-            data class Case(val name: String, val drafts: List<FormV2Draft>, val expectedTemplateId: String)
+            data class Case(val name: String, val drafts: List<FormV2Draft>, val expectedDraft: FormV2Draft?)
             val cases = listOf(
-                Case(
-                    name = "patient has a draft of an older version",
-                    drafts = listOf(draft(otherFormTemplate), draft(draftTemplate)),
-                    expectedTemplateId = draftTemplate.id
-                ),
-                Case(
-                    name = "patient has a draft of another form only",
-                    drafts = listOf(draft(otherFormTemplate)),
-                    expectedTemplateId = newerTemplate.id
-                ),
+                Case("draft of another form only", listOf(draft(otherFormTemplate)), null),
+                Case("draft of an older version", listOf(draft(otherFormTemplate), olderDraft), olderDraft),
+                Case("draft of the newest version only", listOf(draft(newestTemplate)), null),
+                Case("drafts of the older and newest versions", listOf(olderDraft, draft(newestTemplate)), null),
             )
 
             for (case in cases) {
                 coEvery { draftDao.getDraftsByPatientId("patient-1") } returns case.drafts
 
-                assertEquals(case.expectedTemplateId, viewModel.findTemplateIdToOpen(newerTemplate), case.name)
+                assertEquals(case.expectedDraft, viewModel.findOlderDraft(newestTemplate), case.name)
             }
         }
 

@@ -10,6 +10,7 @@ import com.cradleplatform.neptune.http_sms_service.http.NetworkResult
 import com.cradleplatform.neptune.manager.FormTemplateV2Manager
 import com.cradleplatform.neptune.model.FormTemplateShallowV2
 import com.cradleplatform.neptune.model.FormTemplateV2
+import com.cradleplatform.neptune.model.FormV2Draft
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,24 +60,23 @@ class FormTemplateListV2ViewModel @Inject constructor(
         }
     }
 
-    suspend fun findTemplateIdToOpen(template: FormTemplateV2): String {
-        val patient = patientId ?: return template.id
-        val classificationId = template.classification.id ?: return template.id
+    suspend fun findOlderDraft(newestTemplate: FormTemplateV2): FormV2Draft? {
+        val patient = patientId ?: return null
+        val classificationId = newestTemplate.classification.id ?: return null
         val drafts = try {
             formV2DraftDao.getDraftsByPatientId(patient)
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
             Log.e(javaClass.simpleName, "Failed to look up V2 drafts", exception)
-            return template.id
+            return null
         }
 
-        for (draft in drafts) {
-            if (draft.formTemplate.classification.id == classificationId) {
-                return draft.formTemplateId
-            }
+        val sameFormDrafts = drafts.filter { it.formTemplate.classification.id == classificationId }
+        if (sameFormDrafts.any { it.formTemplateId == newestTemplate.id }) {
+            return null
         }
-        return template.id
+        return sameFormDrafts.maxByOrNull { it.updatedAt }
     }
 
     init {
