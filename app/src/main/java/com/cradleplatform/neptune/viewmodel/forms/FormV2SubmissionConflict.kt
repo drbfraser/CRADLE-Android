@@ -26,7 +26,6 @@ data class FormV2SubmissionConflict(
     }
 }
 
-/** A submitted-form edit that needs an explicit review against a newer server revision. */
 data class FormV2EditSubmissionConflict(
     val originalAnswers: List<FormAnswerV2>,
     val request: CreateFormSubmissionRequestV2,

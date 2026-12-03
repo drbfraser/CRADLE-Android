@@ -206,12 +206,24 @@ internal class FormV2SubmissionValidatorTest {
     }
 
     @Test
-    fun `conditional questions fail before submission`() {
-        val conditional = question("q1", QuestionTypeEnum.STRING).copy(visibleCondition = listOf(
-            VisibleConditionV2(0, QRelationalEnum.EQUAL_TO, AnswerV2.createTextAnswer("yes"))
-        ))
-        assertError(validate(listOf(conditional), emptyList()),
-            "q1", "Conditional questions are not supported by this V2 renderer yet.")
+    fun `hidden questions are skipped and visible conditional questions are validated`() {
+        val parent = question("parent", QuestionTypeEnum.MULTIPLE_CHOICE)
+        val child = question("child", QuestionTypeEnum.INTEGER).copy(
+            order = 1,
+            numMax = 42.0,
+            visibleCondition = listOf(
+                VisibleConditionV2(0, QRelationalEnum.EQUAL_TO, AnswerV2.createMcAnswer(listOf(0)))
+            )
+        )
+        val parentNo = FormAnswerV2(questionId = "parent", answer = AnswerV2.createMcAnswer(listOf(1)))
+        val parentYes = FormAnswerV2(questionId = "parent", answer = AnswerV2.createMcAnswer(listOf(0)))
+        val invalidChild = FormAnswerV2(questionId = "child", answer = AnswerV2.createNumericAnswer(500L))
+
+        assertEquals(
+            listOf(parentNo),
+            success(validate(listOf(parent, child), listOf(parentNo, invalidChild))).answers
+        )
+        assertError(validate(listOf(parent, child), listOf(parentYes)), "child", "An answer is required.")
     }
 
     @Test
