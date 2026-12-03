@@ -121,10 +121,12 @@ class FormV2RenderingViewModel @Inject constructor(
     private var clearSavedDraftStatusJob: Job? = null
     private var hasSubmitted = false
     private var submissionId: String? = null
+    private var submissionJob: Job? = null
     private var submissionTimeZoneId: String? = null
     private val answerTimeZone: TimeZone
         get() = submissionTimeZoneId?.let(TimeZone::getTimeZone) ?: TimeZone.getDefault()
     private var savedAnswers: Map<String, AnswerV2> = emptyMap()
+
     private var savedLanguage: String = selectedLanguage
     var hasSavedDraft: Boolean = false
         private set
@@ -303,7 +305,8 @@ class FormV2RenderingViewModel @Inject constructor(
         val newAnswers = if (!retrying) validateAnswers(template, draftAnswers, timeZone) ?: return else null
 
         _submissionState.value = FormV2SubmissionState.Submitting
-        viewModelScope.launch {
+        submissionJob?.cancel()
+        submissionJob = viewModelScope.launch {
             val requestId = try {
                 persistSubmissionDraft(
                     patient, template, draftAnswers, if (retrying) submissionTimeZoneId else timeZone.id
@@ -370,6 +373,12 @@ class FormV2RenderingViewModel @Inject constructor(
                 )
             }
         }
+    }
+    fun cancelSubmission() {
+        if (_submissionState.value != FormV2SubmissionState.Submitting) return
+        submissionJob?.cancel()
+        submissionJob = null
+        _submissionState.value = FormV2SubmissionState.Idle
     }
 
     private fun validateAnswers(
