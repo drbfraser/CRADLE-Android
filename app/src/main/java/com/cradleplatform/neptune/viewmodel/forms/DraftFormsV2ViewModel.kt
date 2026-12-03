@@ -1,5 +1,6 @@
 package com.cradleplatform.neptune.viewmodel.forms
 
+import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -68,6 +69,16 @@ class DraftFormsV2ViewModel @Inject constructor(
                 _state.value = DraftFormsV2State.Error
             }
         }
+    }
+
+    suspend fun deleteDraft(draft: FormV2Draft): Boolean = try {
+        formV2DraftDao.deleteDraft(draft.patientId, draft.formTemplateId)
+        true
+    } catch (exception: CancellationException) {
+        throw exception
+    } catch (exception: Exception) {
+        Log.e(javaClass.simpleName, "Failed to delete V2 draft", exception)
+        false
     }
 
     companion object {
