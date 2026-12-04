@@ -26,6 +26,7 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.descendants
+import androidx.core.view.isVisible
 import androidx.core.widget.addTextChangedListener
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -50,6 +51,7 @@ import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionErrorType
 import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionConflict
 import com.cradleplatform.neptune.viewmodel.forms.FormV2EditSubmissionConflict
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.cradleplatform.neptune.http_sms_service.sms.ui.SmsTransmissionDialogFragment
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -66,7 +68,6 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
     @Inject
     lateinit var networkStateManager: NetworkStateManager
-
     private val viewModel: FormV2RenderingViewModel by viewModels()
     private val disabledInputs = mutableMapOf<View, Boolean>()
     private val questionContainers = mutableMapOf<String, LinearLayout>()
@@ -81,6 +82,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
     private var navigationDialog: AlertDialog? = null
     private var submissionModeDialog: android.app.AlertDialog? = null
     private var draftDeleteDialog: android.app.AlertDialog? = null
+    private var smsTransmissionDialog: SmsTransmissionDialogFragment? = null
     private val formBackCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
             if (isLeavingForm || viewModel.draftDeleteState.value == FormV2DraftDeleteState.Deleting) return
@@ -153,6 +155,8 @@ class FormV2RenderingActivity : AppCompatActivity() {
         navigationDialog?.dismiss()
         submissionModeDialog?.dismiss()
         draftDeleteDialog?.dismiss()
+        smsTransmissionDialog?.onDismissListener = null
+        if (!isChangingConfigurations) smsTransmissionDialog?.dismissAllowingStateLoss()
         super.onDestroy()
     }
 
@@ -401,6 +405,11 @@ class FormV2RenderingActivity : AppCompatActivity() {
     }
 
     private fun renderSubmissionState(state: FormV2SubmissionState) {
+        if (state == FormV2SubmissionState.Submitting && viewModel.lastSubmissionProtocol == Protocol.SMS) {
+            openSmsTransmissionDialog()
+        } else {
+            closeSmsTransmissionDialog()
+        }
         renderQuestionError(state)
         val status = findViewById<TextView>(R.id.form_v2_submission_status)
         status.text = when (state) {
@@ -491,6 +500,8 @@ class FormV2RenderingActivity : AppCompatActivity() {
     private fun render(state: FormV2RenderingState) {
         val content = findViewById<LinearLayout>(R.id.form_v2_content)
         val status = findViewById<TextView>(R.id.form_v2_status)
+        val newerTemplateNotice = findViewById<TextView>(R.id.form_v2_newer_template_notice)
+        newerTemplateNotice.isVisible = false
         content.removeAllViews()
         disabledInputs.clear()
         questionContainers.clear()
@@ -511,8 +522,12 @@ class FormV2RenderingActivity : AppCompatActivity() {
                 }
             }
             is FormV2RenderingState.Success -> {
-                supportActionBar?.title = state.template.classification.name.getTranslation(viewModel.language)
-                    ?: getString(R.string.create_new_form)
+                val formName = state.template.classification.name.getTranslation(viewModel.language)
+                supportActionBar?.title = formName ?: getString(R.string.create_new_form)
+                if (state.hasNewerTemplate) {
+                    newerTemplateNotice.text = getString(R.string.form_v2_newer_template_notice, formName.orEmpty())
+                    newerTemplateNotice.isVisible = true
+                }
                 status.text = ""
                 var questionNumber = 0
                 state.template.questions.orEmpty().sortedBy { it.order }.forEach { question ->
@@ -815,6 +830,27 @@ class FormV2RenderingActivity : AppCompatActivity() {
         }
     }
 
+    private fun openSmsTransmissionDialog() {
+        if (supportFragmentManager.isStateSaved || isFinishing) return
+        val tag = "$TAG::${SmsTransmissionDialogFragment.TAG}"
+        val dialog = supportFragmentManager.findFragmentByTag(tag) as? SmsTransmissionDialogFragment
+            ?: SmsTransmissionDialogFragment()
+        dialog.onDismissListener = {
+            viewModel.cancelSubmission()
+        }
+        smsTransmissionDialog = dialog
+        if (!dialog.isAdded) dialog.showNow(supportFragmentManager, tag)
+    }
+
+    private fun closeSmsTransmissionDialog() {
+        val dialog = smsTransmissionDialog ?: supportFragmentManager.findFragmentByTag(
+            "$TAG::${SmsTransmissionDialogFragment.TAG}"
+        ) as? SmsTransmissionDialogFragment
+        dialog?.onDismissListener = null
+        dialog?.dismissAllowingStateLoss()
+        smsTransmissionDialog = null
+    }
+
     @Suppress("DEPRECATION")
     override fun onSupportNavigateUp(): Boolean {
         onBackPressedDispatcher.onBackPressed()
@@ -822,6 +858,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val TAG = "FormV2RenderingActivity"
         const val EXTRA_LANGUAGE = "form_v2_language"
         const val EXTRA_EDIT_SUBMISSION_ID = "form_v2_edit_submission_id"
 

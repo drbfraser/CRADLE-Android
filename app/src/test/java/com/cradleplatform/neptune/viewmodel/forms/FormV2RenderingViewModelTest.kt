@@ -77,6 +77,7 @@ internal class FormV2RenderingViewModelTest {
         coEvery { submissionManager.cacheVerifiedSubmission(any(), any(), any()) } returns Unit
         coEvery { templateDao.getTemplate(any()) } returns null
         coEvery { templateDao.saveTemplate(any()) } returns Unit
+        coEvery { templateDao.getAvailableTemplates() } returns emptyList()
         coEvery { restApi.getFormTemplateV2("template-1") } returns NetworkResult.Success(template(), 200)
         coEvery { restApi.getFormTemplateLanguagesV2("template-1") } returns NetworkResult.Success(
             FormTemplateLanguagesV2Response(listOf("English", "French", "swahili")), 200
@@ -339,6 +340,45 @@ internal class FormV2RenderingViewModelTest {
         assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
         coVerify {
             restApi.putFormSubmissionV2("submission-1", match { it.expectedRevision == 4L })
+        }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `cancelling SMS edit requests retains answers and stops the update job`() = runTest(testDispatcher) {
+        for (confirmConflict in listOf(false, true)) {
+            coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+                NetworkResult.Success(editableSubmission(), 200)
+            coEvery { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) } returns
+                NetworkResult.Success(editableSubmission("Server change", revision = 4), 200)
+            var cancelled = false
+            var requests = 0
+            coEvery { restApi.putFormSubmissionV2(any(), any(), Protocol.SMS) } coAnswers {
+                requests++
+                if (confirmConflict && requests == 1) NetworkResult.Failure(ByteArray(0), 409) else {
+                    try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } finally {
+                        cancelled = true
+                    }
+                }
+            }
+            val viewModel = createViewModel(editingSubmissionId = "submission-1")
+            runCurrent()
+            viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            viewModel.submitForm(Protocol.SMS)
+            runCurrent()
+            if (confirmConflict) {
+                viewModel.confirmEditSubmissionUpdate()
+                runCurrent()
+            }
+            viewModel.cancelSubmission()
+            runCurrent()
+            assertTrue(cancelled)
+            assertEquals(FormV2SubmissionState.Idle, viewModel.submissionState.value)
+            assertEquals("Changed", viewModel.answerState.getAnswer("q1")?.textAnswer)
+            assertTrue(viewModel.canSubmit)
         }
         coVerify(exactly = 0) { draftDao.upsert(any()) }
         coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
@@ -922,6 +962,55 @@ internal class FormV2RenderingViewModelTest {
             viewModel.answerState.removeAnswer("q1")
             assertTrue(viewModel.hasUnsavedChanges)
             coVerify(exactly = 0) { restApi.getFormTemplateV2("template-1") }
+        }
+
+    @Test
+    fun `reopened draft shows the newer template notice only when its form has a newer cached version`() =
+        runTest(testDispatcher) {
+            val draftTemplate = template()
+            coEvery { draftDao.getDraft("patient-1", "template-1") } returns FormV2Draft(
+                patientId = "patient-1",
+                formTemplateId = "template-1",
+                formTemplateVersion = draftTemplate.version,
+                formTemplate = draftTemplate,
+                answers = emptyList(),
+                createdAt = 1,
+                updatedAt = 1
+            )
+            val otherForm = draftTemplate.classification.copy(id = "class-2")
+            data class Case(val name: String, val availableTemplate: FormTemplateV2, val expectedNotice: Boolean)
+            val cases = listOf(
+                Case(
+                    name = "same form has a newer version",
+                    availableTemplate = draftTemplate.copy(id = "template-2", version = 2),
+                    expectedNotice = true
+                ),
+                Case(
+                    name = "draft version is still the newest",
+                    availableTemplate = draftTemplate,
+                    expectedNotice = false
+                ),
+                Case(
+                    name = "only another form has a newer version",
+                    availableTemplate = draftTemplate.copy(id = "template-3", version = 2, classification = otherForm),
+                    expectedNotice = false
+                ),
+            )
+
+            for (case in cases) {
+                coEvery { templateDao.getAvailableTemplates() } returns listOf(
+                    FormTemplateV2Entity(case.availableTemplate.id, case.availableTemplate, availableForNewForms = true)
+                )
+
+                val viewModel = createViewModel()
+                runCurrent()
+
+                assertEquals(
+                    FormV2RenderingState.Success(draftTemplate, hasNewerTemplate = case.expectedNotice),
+                    viewModel.state.value,
+                    case.name
+                )
+            }
         }
 
     @Test

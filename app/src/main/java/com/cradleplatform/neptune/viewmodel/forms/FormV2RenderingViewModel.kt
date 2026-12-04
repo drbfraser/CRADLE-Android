@@ -47,7 +47,10 @@ import javax.inject.Inject
 
 sealed class FormV2RenderingState {
     object Loading : FormV2RenderingState()
-    data class Success(val template: FormTemplateV2) : FormV2RenderingState()
+    data class Success(
+        val template: FormTemplateV2,
+        val hasNewerTemplate: Boolean = false
+    ) : FormV2RenderingState()
     data class Error(val message: String) : FormV2RenderingState()
 }
 
@@ -121,10 +124,12 @@ class FormV2RenderingViewModel @Inject constructor(
     var editCacheSaveFailed = false
         private set
     private var submissionId: String? = null
+    private var submissionJob: Job? = null
     private var submissionTimeZoneId: String? = null
     private val answerTimeZone: TimeZone
         get() = submissionTimeZoneId?.let(TimeZone::getTimeZone) ?: TimeZone.getDefault()
     private var savedAnswers: Map<String, AnswerV2> = emptyMap()
+
     private var savedLanguage: String = selectedLanguage
     var hasSavedDraft: Boolean = false
         private set
@@ -225,7 +230,10 @@ class FormV2RenderingViewModel @Inject constructor(
             if (savedDraft != null) {
                 loadedTemplate = savedDraft.formTemplate
                 restoreDraft(savedDraft)
-                _state.value = FormV2RenderingState.Success(savedDraft.formTemplate)
+                _state.value = FormV2RenderingState.Success(
+                    savedDraft.formTemplate,
+                    hasNewerTemplate = formTemplateManager.hasNewerTemplate(savedDraft.formTemplate)
+                )
                 return@launch
             }
 
@@ -369,7 +377,8 @@ class FormV2RenderingViewModel @Inject constructor(
         val newAnswers = if (!retrying) validateAnswers(template, draftAnswers, timeZone) ?: return else null
 
         _submissionState.value = FormV2SubmissionState.Submitting
-        viewModelScope.launch {
+        submissionJob?.cancel()
+        submissionJob = viewModelScope.launch {
             val requestId = try {
                 persistSubmissionDraft(
                     patient, template, draftAnswers, if (retrying) submissionTimeZoneId else timeZone.id
@@ -437,6 +446,12 @@ class FormV2RenderingViewModel @Inject constructor(
             }
         }
     }
+    fun cancelSubmission() {
+        if (_submissionState.value != FormV2SubmissionState.Submitting || hasSubmitted) return
+        submissionJob?.cancel()
+        submissionJob = null
+        _submissionState.value = FormV2SubmissionState.Idle
+    }
 
     private fun validateAnswers(
         template: FormTemplateV2,
@@ -464,7 +479,7 @@ class FormV2RenderingViewModel @Inject constructor(
         val answers = validateAnswers(template, originalAnswers, timeZone) ?: return
         val expectedRevision = existing.revision ?: return
         _submissionState.value = FormV2SubmissionState.Submitting
-        viewModelScope.launch {
+        submissionJob = viewModelScope.launch {
             try {
                 val request = CreateFormSubmissionRequestV2(
                     id = existing.id,
@@ -566,7 +581,7 @@ class FormV2RenderingViewModel @Inject constructor(
             return
         }
         _submissionState.value = FormV2SubmissionState.Submitting
-        viewModelScope.launch {
+        submissionJob = viewModelScope.launch {
             try {
                 val replacement = ReplaceFormRequestBodyV2(
                     requireNotNull(conflict.server.revision),
@@ -719,7 +734,7 @@ class FormV2RenderingViewModel @Inject constructor(
         val answers = validateAnswers(conflict.validationTemplate(template), conflict.draftRequest.answers, timeZone)
             ?: return
         _submissionState.value = FormV2SubmissionState.Submitting
-        viewModelScope.launch {
+        submissionJob = viewModelScope.launch {
             try {
                 val request = conflict.draftRequest.copy(answers = answers)
                 persistSubmissionDraft(request.patientId, template, conflict.draftRequest.answers, timeZone.id)

@@ -1,5 +1,6 @@
 package com.cradleplatform.neptune.http_sms_service.sms.ui
 
+import android.content.DialogInterface
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Bundle
@@ -20,7 +21,7 @@ import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
 class SmsTransmissionDialogFragment : DialogFragment() {
-
+    var onDismissListener: (() -> Unit)? = null
     private val viewModel: SmsTransmissionDialogViewModel by viewModels()
     private lateinit var timer: CountDownTimer
     private lateinit var stateMessage: TextView
@@ -216,5 +217,10 @@ class SmsTransmissionDialogFragment : DialogFragment() {
     override fun onDestroy() {
         Log.d(TAG, "$TAG::onDestroy()")
         super.onDestroy()
+    }
+
+    override fun onDismiss(dialog: DialogInterface) {
+        super.onDismiss(dialog)
+        onDismissListener?.invoke()
     }
 }

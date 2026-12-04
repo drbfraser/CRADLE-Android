@@ -26,8 +26,11 @@ class DraftFormsV2Adapter(
     override fun onBindViewHolder(holder: DraftViewHolder, position: Int) {
         val draft = drafts[position]
         val context = holder.itemView.context
-        holder.formName.text = draft.formTemplate.classification.name.getTranslation(draft.language)
+        val formName = draft.formTemplate.classification.name.getTranslation(draft.language)
             ?.takeIf { it.isNotBlank() } ?: context.getString(R.string.form_v2_unnamed)
+        holder.formName.text = context.getString(
+            R.string.form_v2_draft_name_with_version, formName, draft.formTemplateVersion
+        )
         holder.patientInfo.visibility = if (patientNames != null) View.VISIBLE else View.GONE
         holder.patientInfo.text = listOfNotNull(
             patientNames?.get(draft.patientId)?.takeIf { it.isNotBlank() },
