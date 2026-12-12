@@ -1,6 +1,7 @@
 package com.cradleplatform.neptune.viewmodel.forms
 
 import androidx.lifecycle.SavedStateHandle
+import com.cradleplatform.neptune.activities.forms.FormV2RenderingActivity
 import com.cradleplatform.neptune.activities.forms.FormTemplateListV2Activity
 import com.cradleplatform.neptune.database.FormV2DraftTypeConverters
 import com.cradleplatform.neptune.database.daos.FormV2DraftDao
@@ -71,9 +72,9 @@ internal class FormV2SubmissionRecoveryTest {
         coEvery { restApi.getFormTemplateLanguagesV2("template-1") } returns NetworkResult.Success(
             FormTemplateLanguagesV2Response(listOf("English", "French")), 200
         )
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft()
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft()
         coEvery { drafts.upsert(any()) } returns Unit
-        coEvery { drafts.deleteDraft("patient-1", "template-1") } returns 1
+        coEvery { drafts.deleteDraft("patient-1", "draft-1") } returns 1
         coEvery { restApi.postFormSubmissionV2(any()) } returns NetworkResult.Failure(ByteArray(0), 409)
         coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(saved(), 200)
     }
@@ -112,7 +113,7 @@ internal class FormV2SubmissionRecoveryTest {
         assertEquals(Protocol.SMS, model.lastSubmissionProtocol)
         coVerify(exactly = 0) { restApi.postFormSubmissionV2(any(), Protocol.SMS) }
         coVerify(exactly = 1) { submissionManager.cacheVerifiedSubmission(any(), any(), any()) }
-        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "draft-1") }
     }
 
     @Test
@@ -132,12 +133,12 @@ internal class FormV2SubmissionRecoveryTest {
         assertEquals(FormV2SubmissionState.Submitted, model.submissionState.value)
         coVerify(exactly = 1) { restApi.postFormSubmissionV2(any(), Protocol.SMS) }
         coVerify(exactly = 2) { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) }
-        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "draft-1") }
     }
 
     @Test
     fun `restored draft language confirms a saved submission before querying template languages`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(language = "French")
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(language = "French")
         coEvery { restApi.getFormSubmissionV2("submission-1") } returns
             NetworkResult.Success(saved().copy(lang = "French"), 200)
         coEvery { restApi.getFormTemplateLanguagesV2("template-1") } returns
@@ -152,12 +153,12 @@ internal class FormV2SubmissionRecoveryTest {
         assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
         coVerify(exactly = 0) { restApi.getFormTemplateLanguagesV2("template-1") }
         coVerify(exactly = 0) { restApi.postFormSubmissionV2(any()) }
-        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "draft-1") }
     }
 
     @Test
     fun `legacy language casing recovers using server spelling without template languages`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(language = "english")
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(language = "english")
         coEvery { restApi.getFormTemplateLanguagesV2(any()) } throws IOException("Disconnected")
         val viewModel = viewModel()
         runCurrent()
@@ -169,7 +170,7 @@ internal class FormV2SubmissionRecoveryTest {
         coVerifyOrder {
             drafts.upsert(match { it.language == "English" && it.submissionId == "submission-1" })
             submissionManager.cacheVerifiedSubmission(any(), match { it.lang == "English" }, any())
-            drafts.deleteDraft("patient-1", "template-1")
+            drafts.deleteDraft("patient-1", "draft-1")
         }
         coVerify(exactly = 0) { restApi.getFormTemplateLanguagesV2(any()) }
         coVerify(exactly = 0) { restApi.postFormSubmissionV2(any()) }
@@ -177,7 +178,7 @@ internal class FormV2SubmissionRecoveryTest {
 
     @Test
     fun `case-only language changes allow confirmed answer updates`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(language = "english")
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(language = "english")
         val viewModel = prepareUpdate()
         assertEquals("English", viewModel.submissionConflict.value?.draftRequest?.lang)
         assertEquals("English", viewModel.language)
@@ -191,7 +192,7 @@ internal class FormV2SubmissionRecoveryTest {
 
     @Test
     fun `failed canonical language save keeps the draft without confirming recovery`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(language = "english")
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(language = "english")
         coEvery { drafts.upsert(match { it.language == "English" }) } throws IllegalStateException("Disk full")
         val viewModel = viewModel()
         runCurrent()
@@ -204,7 +205,7 @@ internal class FormV2SubmissionRecoveryTest {
 
     @Test
     fun `unrelated server identity does not normalize draft language`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(language = "english")
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(language = "english")
         coEvery { restApi.getFormSubmissionV2("submission-1") } returns
             NetworkResult.Success(saved().copy(patientId = "other"), 200)
         val viewModel = viewModel()
@@ -218,7 +219,7 @@ internal class FormV2SubmissionRecoveryTest {
 
     @Test
     fun `a changed language does not discard a draft even when answers match`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(language = "French")
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(language = "French")
         val viewModel = viewModel()
         runCurrent()
         viewModel.submitForm()
@@ -236,7 +237,7 @@ internal class FormV2SubmissionRecoveryTest {
     fun `a recreated ViewModel recovers a lost response using the persisted draft ID`() = runTest(dispatcher) {
         var storedDraft: FormV2Draft? = draft().copy(submissionId = null)
         val converters = FormV2DraftTypeConverters()
-        coEvery { drafts.getDraft("patient-1", "template-1") } coAnswers { storedDraft }
+        coEvery { drafts.getDraft("patient-1", "draft-1") } coAnswers { storedDraft }
         coEvery { drafts.upsert(any()) } coAnswers {
             val draft = firstArg<FormV2Draft>()
             // Round-trip the JSON fields that Room persists rather than sharing the answer objects.
@@ -257,7 +258,7 @@ internal class FormV2SubmissionRecoveryTest {
         assertEquals(request.captured.id, persistedId)
         coEvery { restApi.getFormSubmissionV2(persistedId) } returns
             NetworkResult.Success(saved().copy(id = persistedId), 200)
-        coEvery { drafts.deleteDraft("patient-1", "template-1") } coAnswers {
+        coEvery { drafts.deleteDraft("patient-1", "draft-1") } coAnswers {
             storedDraft = null
             1
         }
@@ -273,13 +274,13 @@ internal class FormV2SubmissionRecoveryTest {
         coVerify(exactly = 1) { restApi.postFormSubmissionV2(any()) }
         coVerify(exactly = 1) { restApi.getFormSubmissionV2(persistedId) }
         coVerify { submissionManager.cacheVerifiedSubmission(saved().copy(id = persistedId), any(), any()) }
-        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "draft-1") }
         coVerify(exactly = 0) { restApi.patchFormSubmissionV2(any(), any()) }
     }
 
     @Test
     fun `failed verification after POST conflict keeps the draft without posting again`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(submissionId = null)
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(submissionId = null)
         for (status in listOf(404, 500)) {
             coEvery { restApi.getFormSubmissionV2(any()) } returns NetworkResult.Failure(ByteArray(0), status)
             val viewModel = viewModel()
@@ -306,7 +307,7 @@ internal class FormV2SubmissionRecoveryTest {
             drafts.upsert(any())
             restApi.getFormSubmissionV2("submission-1")
             submissionManager.cacheVerifiedSubmission(any(), any(), any())
-            drafts.deleteDraft("patient-1", "template-1")
+            drafts.deleteDraft("patient-1", "draft-1")
         }
         viewModel.saveDraft()
         runCurrent()
@@ -317,7 +318,7 @@ internal class FormV2SubmissionRecoveryTest {
 
     @Test
     fun `changed answers after a lost response stay saved under the original ID`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(submissionId = null)
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(submissionId = null)
         val firstRequest = slot<CreateFormSubmissionRequestV2>()
         val writes = mutableListOf<FormV2Draft>()
         coEvery { drafts.upsert(capture(writes)) } returns Unit
@@ -433,12 +434,12 @@ internal class FormV2SubmissionRecoveryTest {
         assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
         coVerify(exactly = 0) { restApi.postFormSubmissionV2(any()) }
         coVerify(exactly = 1) { restApi.getFormSubmissionV2(any()) }
-        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "draft-1") }
     }
 
     @Test
     fun `queued saves cannot clear a newly assigned submission ID`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(submissionId = null)
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(submissionId = null)
         val firstWrite = CompletableDeferred<Unit>()
         val writes = mutableListOf<FormV2Draft>()
         coEvery { drafts.upsert(any()) } coAnswers {
@@ -493,7 +494,7 @@ internal class FormV2SubmissionRecoveryTest {
                 submissionId = null,
                 answers = listOf(FormAnswerV2(questionId = "q1", answer = AnswerV2.createDateAnswer(date)))
             )
-            coEvery { drafts.getDraft("patient-1", "template-1") } coAnswers { stored }
+            coEvery { drafts.getDraft("patient-1", "draft-1") } coAnswers { stored }
             coEvery { drafts.upsert(any()) } coAnswers { stored = firstArg() }
             val requests = mutableListOf<CreateFormSubmissionRequestV2>()
             coEvery { restApi.postFormSubmissionV2(capture(requests)) } throws IOException("Response lost")
@@ -528,7 +529,7 @@ internal class FormV2SubmissionRecoveryTest {
                 assertDraftKept(recreated)
             } else {
                 assertEquals(FormV2SubmissionState.Submitted, recreated.submissionState.value)
-                coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
+                coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "draft-1") }
             }
             coVerify(exactly = 1) { restApi.postFormSubmissionV2(any()) }
         } finally {
@@ -545,7 +546,7 @@ internal class FormV2SubmissionRecoveryTest {
         runCurrent()
 
         assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
-        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "draft-1") }
         coVerify(exactly = 0) { restApi.postFormSubmissionV2(any()) }
     }
 
@@ -624,13 +625,13 @@ internal class FormV2SubmissionRecoveryTest {
         coVerifyOrder {
             restApi.getFormSubmissionV2("submission-1")
             restApi.postFormSubmissionV2(match { it.id == "submission-1" })
-            drafts.deleteDraft("patient-1", "template-1")
+            drafts.deleteDraft("patient-1", "draft-1")
         }
     }
 
     @Test
     fun `a first POST returning 409 verifies the same submission before deleting the draft`() = runTest(dispatcher) {
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(submissionId = null)
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(submissionId = null)
         val firstRequest = slot<CreateFormSubmissionRequestV2>()
         coEvery { restApi.postFormSubmissionV2(capture(firstRequest)) } returns
             NetworkResult.Failure(ByteArray(0), 409)
@@ -646,11 +647,11 @@ internal class FormV2SubmissionRecoveryTest {
         coVerifyOrder {
             restApi.postFormSubmissionV2(any())
             restApi.getFormSubmissionV2(requireNotNull(firstRequest.captured.id))
-            drafts.deleteDraft("patient-1", "template-1")
+            drafts.deleteDraft("patient-1", "draft-1")
         }
         coVerify(exactly = 1) { restApi.postFormSubmissionV2(any()) }
         coVerify(exactly = 1) { restApi.getFormSubmissionV2(any()) }
-        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 1) { drafts.deleteDraft("patient-1", "draft-1") }
     }
 
     @Test
@@ -668,7 +669,7 @@ internal class FormV2SubmissionRecoveryTest {
             submissionManager.cacheSubmittedForm(any(), match {
                 it.answers.single().answer.textAnswer == "Fever"
             }, any())
-            drafts.deleteDraft("patient-1", "template-1")
+            drafts.deleteDraft("patient-1", "draft-1")
         }
         coVerify(exactly = 0) { restApi.postFormSubmissionV2(any()) }
     }
@@ -779,7 +780,7 @@ internal class FormV2SubmissionRecoveryTest {
             original.questions!!.first().copy(questionType = QuestionTypeEnum.DATE, allowPastDates = false),
             original.questions.last()
         ))
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns draft().copy(
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns draft().copy(
             formTemplate = template, answers = listOf(
                 FormAnswerV2(questionId = "q1", answer = AnswerV2.createDateAnswer("2000-01-01"))
             )
@@ -842,7 +843,7 @@ internal class FormV2SubmissionRecoveryTest {
             date.atTime(12, 30).atZone(zone).toEpochSecond()
         }
         coEvery { restApi.getFormTemplateV2("template-1") } returns NetworkResult.Success(template, 200)
-        coEvery { drafts.getDraft("patient-1", "template-1") } returns
+        coEvery { drafts.getDraft("patient-1", "draft-1") } returns
             draft().copy(formTemplate = template, answers = raw, submissionId = submissionId)
         val original = saved()
         coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(
@@ -866,12 +867,14 @@ internal class FormV2SubmissionRecoveryTest {
         FormTemplateV2Manager(restApi, templateDao),
         submissionManager,
         SavedStateHandle(mapOf(
+            FormV2RenderingActivity.EXTRA_DRAFT_ID to "draft-1",
             FormTemplateDetailV2ViewModel.EXTRA_TEMPLATE_ID to "template-1",
             FormTemplateListV2Activity.EXTRA_PATIENT_ID to "patient-1"
         ))
     )
 
     private fun draft() = FormV2Draft(
+        draftId = "draft-1",
         patientId = "patient-1", formTemplateId = "template-1", formTemplateVersion = 1,
         formTemplate = template(), answers = listOf(FormAnswerV2(
             questionId = "q1", answer = AnswerV2.createTextAnswer("Headache")

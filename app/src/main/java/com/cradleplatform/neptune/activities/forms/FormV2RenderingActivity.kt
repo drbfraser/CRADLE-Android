@@ -34,6 +34,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.cradleplatform.neptune.R
 import com.cradleplatform.neptune.activities.patients.PatientProfileActivity
 import com.cradleplatform.neptune.model.AnswerV2
+import com.cradleplatform.neptune.model.FormV2Draft
 import com.cradleplatform.neptune.model.FormTemplateQuestionV2
 import com.cradleplatform.neptune.model.QuestionTypeEnum
 import com.cradleplatform.neptune.model.getTranslation
@@ -773,8 +774,9 @@ class FormV2RenderingActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "FormV2RenderingActivity"
         const val EXTRA_LANGUAGE = "form_v2_language"
+        const val EXTRA_DRAFT_ID = "form_v2_draft_id"
 
-        fun makeIntent(
+        fun makeNewIntent(
             context: Context,
             templateId: String,
             patientId: String? = null,
@@ -784,6 +786,11 @@ class FormV2RenderingActivity : AppCompatActivity() {
                 putExtra(FormTemplateDetailV2ViewModel.EXTRA_TEMPLATE_ID, templateId)
                 putExtra(FormTemplateListV2Activity.EXTRA_PATIENT_ID, patientId)
                 putExtra(EXTRA_LANGUAGE, language)
+            }
+
+        fun makeDraftIntent(context: Context, draft: FormV2Draft): Intent =
+            makeNewIntent(context, draft.formTemplateId, draft.patientId).apply {
+                putExtra(EXTRA_DRAFT_ID, draft.draftId)
             }
     }
 }

@@ -135,12 +135,7 @@ class DraftFormsV2Activity : AppCompatActivity() {
                         state.drafts, state.patientNames, state.patientNumbers
                     ) { draft ->
                         startActivity(
-                            FormV2RenderingActivity.makeIntent(
-                                this,
-                                draft.formTemplateId,
-                                draft.patientId,
-                                draft.language
-                            )
+                            FormV2RenderingActivity.makeDraftIntent(this, draft)
                         )
                     }
                     recyclerView.visibility = View.VISIBLE

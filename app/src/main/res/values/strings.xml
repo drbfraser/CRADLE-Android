@@ -884,6 +884,7 @@
     <string name="draft_forms_v2_load_error">Couldn\'t load V2 drafts. Please try again.</string>
     <string name="form_v2_draft_last_edited">Last edited: %1$s</string>
     <string name="form_v2_draft_name_with_version">%1$s (v%2$d)</string>
+    <string name="form_v2_draft_details">Created: %1$s · %2$s · v%3$d</string>
     <string name="form_v2_conflict_title">Review form changes</string>
     <string name="form_v2_conflict_message">This form is already submitted with different answers. Updating replaces its answers with your draft, including any cleared optional answers. Review the changes below.</string>
     <string name="form_v2_conflict_answer_pair">%1$s\nServer: %2$s\nYour draft: %3$s</string>

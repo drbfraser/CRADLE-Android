@@ -168,7 +168,7 @@ class FormTemplateListV2Activity : AppCompatActivity() {
     }
 
     private fun openForm(templateId: String, language: String) {
-        startActivity(FormV2RenderingActivity.makeIntent(this, templateId,
+        startActivity(FormV2RenderingActivity.makeNewIntent(this, templateId,
             intent.getStringExtra(EXTRA_PATIENT_ID), language))
     }
 
@@ -182,7 +182,7 @@ class FormTemplateListV2Activity : AppCompatActivity() {
                 olderDraft.formTemplateVersion, newestTemplate.version))
             .setNegativeButton(
                 getString(R.string.form_v2_older_draft_continue, olderDraft.formTemplateVersion)
-            ) { _, _ -> openForm(olderDraft.formTemplateId, language) }
+            ) { _, _ -> startActivity(FormV2RenderingActivity.makeDraftIntent(this, olderDraft)) }
             .setPositiveButton(
                 getString(R.string.form_v2_older_draft_start_new, newestTemplate.version)
             ) { _, _ -> openForm(newestTemplate.id, language) }
