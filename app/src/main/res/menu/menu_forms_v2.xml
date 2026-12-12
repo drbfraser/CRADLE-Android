@@ -13,4 +13,9 @@
         android:icon="@drawable/ic_send_24"
         android:title="@string/form_v2_submit"
         app:showAsAction="always" />
+
+    <item
+        android:id="@+id/formUpdate"
+        android:title="@string/form_v2_update_submission"
+        app:showAsAction="always" />
 </menu>

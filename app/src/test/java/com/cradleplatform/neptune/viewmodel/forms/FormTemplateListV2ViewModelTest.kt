@@ -204,6 +204,7 @@ internal class FormTemplateListV2ViewModelTest {
             }
             mockServer = server
             val viewModel = createViewModel(restApi)
+            awaitResult(viewModel)
             data class Case(val name: String, val drafts: List<FormV2Draft>, val expectedDraft: FormV2Draft?)
             val cases = listOf(
                 Case("draft of another form only", listOf(draft(otherFormTemplate)), null),

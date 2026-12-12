@@ -841,11 +841,18 @@
     <string name="form_v2_sms_relay_missing">Select a Relay phone number in Settings, then try again. Your draft was kept.</string>
     <string name="form_v2_sms_permission_missing">Allow SMS permissions for CRADLE in your device settings, then try again. Your draft was kept.</string>
     <string name="form_v2_sms_timeout">No SMS confirmation was received. Your draft was kept. Retry to check whether the form was saved before sending again.</string>
+    <string name="form_v2_update_network_error">Unable to confirm the update. Check your connection and try again. Your edits are still on this screen.</string>
+    <string name="form_v2_update_sms_relay_missing">Select a Relay phone number in Settings, then try again. Your edits are still on this screen.</string>
+    <string name="form_v2_update_sms_permission_missing">Allow SMS permissions for CRADLE in your device settings, then try again. Your edits are still on this screen.</string>
+    <string name="form_v2_update_sms_timeout">No SMS confirmation was received. Your edits are still on this screen. Retry to confirm whether the update was saved.</string>
     <string name="form_submission_retry">Retry</string>
     <string name="form_submission_save_draft">Save as Draft</string>
     <string name="form_submission_saved_draft_success">Form saved as draft. You can submit it later.</string>
     <string name="form_submitting">Submitting form\u2026</string>
     <string name="form_v2_submit">Submit form</string>
+    <string name="form_v2_update_submission">Update Form</string>
+    <string name="form_v2_update_success">Form updated successfully</string>
+    <string name="form_v2_update_cache_failed">Form updated on the server. The offline copy could not be refreshed. Sync to try again.</string>
     <string name="form_v2_save_and_send_later">SAVE AND SEND LATER</string>
     <string name="form_v2_sms_not_available">SMS submission is not available for Forms V2 yet.</string>
     <string name="form_v2_delete_title">Delete Form</string>
@@ -870,6 +877,7 @@
 
     <string name="form_v2_submitted">Submitted form (V2)</string>
     <string name="form_v2_unnamed">Unnamed form</string>
+    <string name="form_v2_edit_submission">Edit Form</string>
     <string name="form_v2_records_load_error">Couldn\'t load V2 forms. Check your connection and try again.</string>
     <string name="form_v2_records_authentication_error">Your session has expired. Please log in again to view these forms.</string>
     <string name="form_v2_records_permission_error">You do not have permission to view these forms.</string>
@@ -891,4 +899,7 @@
     <string name="form_v2_conflict_answer_comment">%1$s\nComment: %2$s</string>
     <string name="form_v2_conflict_update">Update submitted form</string>
     <string name="form_v2_conflict_keep_draft">Keep draft</string>
+    <string name="form_v2_edit_conflict_title">Review form changes</string>
+    <string name="form_v2_edit_conflict_update">Update form</string>
+    <string name="form_v2_edit_conflict_keep_editing">Keep editing</string>
 </resources>

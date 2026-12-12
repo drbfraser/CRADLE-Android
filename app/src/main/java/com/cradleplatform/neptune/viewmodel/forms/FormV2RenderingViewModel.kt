@@ -45,9 +45,6 @@ import java.util.TimeZone
 import java.util.UUID
 import javax.inject.Inject
 
-/**
- * UI state for loading and rendering a V2 form template.
- */
 sealed class FormV2RenderingState {
     object Loading : FormV2RenderingState()
     data class Success(
@@ -57,7 +54,6 @@ sealed class FormV2RenderingState {
     data class Error(val message: String) : FormV2RenderingState()
 }
 
-/** State of the local V2 draft write */
 sealed class FormV2DraftSaveState {
     object Idle : FormV2DraftSaveState()
     object Saving : FormV2DraftSaveState()
@@ -72,7 +68,6 @@ sealed class FormV2DraftDeleteState {
     object Error : FormV2DraftDeleteState()
 }
 
-/** State of the V2 submission request, separate from template loading and draft saving */
 sealed class FormV2SubmissionState {
     object Idle : FormV2SubmissionState()
     object Submitting : FormV2SubmissionState()
@@ -97,6 +92,10 @@ class FormV2RenderingViewModel @Inject constructor(
     }
 
     private val patientId: String? = savedStateHandle[FormTemplateListV2Activity.EXTRA_PATIENT_ID]
+    private val editingSubmissionId: String? = savedStateHandle[FormV2RenderingActivity.EXTRA_EDIT_SUBMISSION_ID]
+    val isEditingSubmission: Boolean get() = editingSubmissionId != null
+    var editingSubmission: FormSubmissionWithAnswersV2? = null
+        private set
     private val requestedLanguage: String? = savedStateHandle.get<String>(FormV2RenderingActivity.EXTRA_LANGUAGE)
         ?.takeIf { it.isNotBlank() }
     private var selectedLanguage: String = requestedLanguage ?: "English"
@@ -115,11 +114,15 @@ class FormV2RenderingViewModel @Inject constructor(
     val submissionState: StateFlow<FormV2SubmissionState> = _submissionState.asStateFlow()
     private val _submissionConflict = MutableStateFlow<FormV2SubmissionConflict?>(null)
     val submissionConflict: StateFlow<FormV2SubmissionConflict?> = _submissionConflict.asStateFlow()
+    private val _editSubmissionConflict = MutableStateFlow<FormV2EditSubmissionConflict?>(null)
+    val editSubmissionConflict: StateFlow<FormV2EditSubmissionConflict?> = _editSubmissionConflict.asStateFlow()
     private val _submissionErrors = Channel<FormV2SubmissionErrorType>(Channel.BUFFERED)
     val submissionErrors = _submissionErrors.receiveAsFlow()
     private val draftSaveMutex = Mutex()
     private var clearSavedDraftStatusJob: Job? = null
     private var hasSubmitted = false
+    var editCacheSaveFailed = false
+        private set
     private var submissionId: String? = null
     private var submissionJob: Job? = null
     private var submissionTimeZoneId: String? = null
@@ -139,13 +142,18 @@ class FormV2RenderingViewModel @Inject constructor(
                 selectedLanguage != savedLanguage)
 
     val canSaveDraft: Boolean
-        get() = !hasFinishedForm && _draftDeleteState.value != FormV2DraftDeleteState.Deleting &&
+        get() = !isEditingSubmission && !hasFinishedForm &&
+            _draftDeleteState.value != FormV2DraftDeleteState.Deleting &&
             !patientId.isNullOrBlank() &&
             _state.value is FormV2RenderingState.Success
 
     val canSubmit: Boolean
-        get() = canSaveDraft &&
+        get() = (canSaveDraft || canUpdateSubmission) &&
             _submissionState.value != FormV2SubmissionState.Submitting
+
+    private val canUpdateSubmission: Boolean
+        get() = isEditingSubmission && !hasFinishedForm &&
+            _state.value is FormV2RenderingState.Success && editingSubmission != null
 
     val canEditAnswers: Boolean
         get() = !hasFinishedForm && _draftDeleteState.value != FormV2DraftDeleteState.Deleting &&
@@ -155,7 +163,56 @@ class FormV2RenderingViewModel @Inject constructor(
         get() = hasSavedDraft && canSubmit && _draftSaveState.value != FormV2DraftSaveState.Saving
 
     init {
-        loadTemplate()
+        if (isEditingSubmission) loadSubmissionForEditing() else loadTemplate()
+    }
+
+    private fun loadSubmissionForEditing() {
+        _state.value = FormV2RenderingState.Loading
+        viewModelScope.launch {
+            _state.value = try {
+                // Cached answers and their revision can be edited offline; PUT detects stale revisions.
+                val result = submissionManager.getSubmission(
+                    requireNotNull(editingSubmissionId), requireNotNull(patientId)
+                )
+                require(result is NetworkResult.Success) {
+                    when (result) {
+                        is NetworkResult.Failure -> when (result.statusCode) {
+                            401 -> "Your session has expired. Please log in again."
+                            403 -> "You do not have permission to edit this form."
+                            else -> "Unable to load this form for editing. Please try again."
+                        }
+                        else -> "Unable to load this form. Connect to the internet and try again."
+                    }
+                }
+                val submission = result.value
+                require(submission.id == editingSubmissionId && submission.patientId == patientId &&
+                    submission.formTemplateId == formTemplateId && !submission.archived &&
+                    submission.revision != null && submission.revision > 0) { "This form cannot be edited." }
+                val templateResult = formTemplateManager.getTemplate(submission.formTemplateId)
+                require(templateResult is NetworkResult.Success && templateResult.value.id == formTemplateId &&
+                    templateResult.value.questions != null) {
+                    "Unable to load the complete form template. Connect to the internet and try again."
+                }
+                val answers = requireNotNull(submission.answers).map {
+                    FormAnswerV2(questionId = it.questionId, answer = it.answer)
+                }
+                answerState.replaceAnswers(answers)
+                selectedLanguage = submission.lang
+                savedLanguage = submission.lang
+                savedAnswers = answers.associate { it.questionId to it.answer }
+                editingSubmission = submission
+                loadedTemplate = templateResult.value
+                FormV2RenderingState.Success(templateResult.value)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                FormV2RenderingState.Error(exception.message ?: "Unable to load this form for editing.")
+            }
+        }
+    }
+
+    fun retryLoadSubmissionForEditing() {
+        if (isEditingSubmission && _state.value is FormV2RenderingState.Error) loadSubmissionForEditing()
     }
 
     private fun loadTemplate() {
@@ -253,6 +310,7 @@ class FormV2RenderingViewModel @Inject constructor(
             template,
             answerState.toFormAnswers(),
             timeZone = answerTimeZone,
+            existingDateAnswers = existingEditDates(),
             onlyQuestionId = questionId
         )
         _submissionState.value = when (result) {
@@ -261,6 +319,17 @@ class FormV2RenderingViewModel @Inject constructor(
                 error.copy(questionId = result.questionId, message = result.message)
         }
     }
+
+    fun updateAnswer(questionId: String?, answer: AnswerV2) {
+        // Preserve comments because this screen only edits answer values.
+        val comment = answerState.getAnswer(questionId)?.comment
+            ?: editingSubmission?.answers?.firstOrNull { it.questionId == questionId }?.answer?.comment
+        answerState.setAnswer(questionId, answer.copy(comment = answer.comment ?: comment))
+    }
+
+    private fun existingEditDates(): Map<String, String> = editingSubmission?.answers.orEmpty().mapNotNull {
+        it.answer.dateAnswer?.let { date -> it.questionId to date }
+    }.toMap()
 
     fun getVisibleQuestionIds(): Set<String> = FormV2Visibility.getVisibleQuestionIds(
         loadedTemplate?.questions.orEmpty(), answerState.toFormAnswers(), answerTimeZone
@@ -292,10 +361,13 @@ class FormV2RenderingViewModel @Inject constructor(
     var lastSubmissionProtocol: Protocol = Protocol.HTTP
         private set
 
-    /** Validates the current answers, saves a local draft, and submits the form. */
     fun submitForm(protocol: Protocol = Protocol.HTTP) {
         if (!canSubmit) return
         lastSubmissionProtocol = protocol
+        if (isEditingSubmission) {
+            updateSubmittedForm()
+            return
+        }
         _submissionConflict.value = null
         val patient = patientId?.takeIf { it.isNotBlank() } ?: return
         val template = loadedTemplate ?: return
@@ -375,7 +447,7 @@ class FormV2RenderingViewModel @Inject constructor(
         }
     }
     fun cancelSubmission() {
-        if (_submissionState.value != FormV2SubmissionState.Submitting) return
+        if (_submissionState.value != FormV2SubmissionState.Submitting || hasSubmitted) return
         submissionJob?.cancel()
         submissionJob = null
         _submissionState.value = FormV2SubmissionState.Idle
@@ -386,7 +458,9 @@ class FormV2RenderingViewModel @Inject constructor(
         answers: List<FormAnswerV2>,
         timeZone: TimeZone
     ): List<FormAnswerV2>? =
-        when (val validation = FormV2SubmissionValidator.validate(template, answers, timeZone = timeZone)) {
+        when (val validation = FormV2SubmissionValidator.validate(
+            template, answers, timeZone = timeZone, existingDateAnswers = existingEditDates()
+        )) {
             is FormV2SubmissionValidationResult.Success -> validation.answers
             is FormV2SubmissionValidationResult.Error -> {
                 _submissionState.value = FormV2SubmissionState.ValidationError(
@@ -395,6 +469,202 @@ class FormV2RenderingViewModel @Inject constructor(
                 null
             }
         }
+
+    private fun updateSubmittedForm() {
+        if (!canSubmit) return
+        val existing = editingSubmission ?: return
+        val template = loadedTemplate ?: return
+        val originalAnswers = answerState.toFormAnswers()
+        val timeZone = TimeZone.getDefault()
+        val answers = validateAnswers(template, originalAnswers, timeZone) ?: return
+        val expectedRevision = existing.revision ?: return
+        _submissionState.value = FormV2SubmissionState.Submitting
+        submissionJob = viewModelScope.launch {
+            try {
+                val request = CreateFormSubmissionRequestV2(
+                    id = existing.id,
+                    formTemplateId = existing.formTemplateId,
+                    patientId = existing.patientId,
+                    lang = existing.lang,
+                    answers = answers
+                )
+                val replacement = ReplaceFormRequestBodyV2(
+                    expectedRevision = expectedRevision,
+                    answers = answers.map { ReplacementFormAnswerV2(it.questionId, it.answer) }
+                )
+                when (val result = restApi.putFormSubmissionV2(
+                    requireNotNull(existing.id), replacement, lastSubmissionProtocol
+                )) {
+                    is NetworkResult.Success -> {
+                        require(result.value.id == existing.id &&
+                            result.value.patientId == existing.patientId &&
+                            result.value.formTemplateId == existing.formTemplateId &&
+                            !result.value.archived &&
+                            (result.value.revision ?: 0) > expectedRevision) {
+                            "Unexpected V2 update response"
+                        }
+                        completeEditSubmission {
+                            submissionManager.cacheSubmittedForm(result.value, request, template)
+                        }
+                    }
+                    is NetworkResult.Failure -> {
+                        if (result.statusCode == HTTP_CONFLICT) {
+                            recoverEditSubmissionUpdate(request, originalAnswers, template, timeZone)
+                        } else {
+                            reportEditHttpError(result.statusCode)
+                        }
+                    }
+                    is NetworkResult.NetworkException -> reportSubmissionError(
+                        result.cause.message ?: "Network error", networkErrorType(result.cause)
+                    )
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: IOException) {
+                reportSubmissionError(exception.message ?: "Network error", networkErrorType(exception))
+            } catch (exception: Exception) {
+                Log.e(javaClass.simpleName, "Failed to update submitted V2 form", exception)
+                _submissionState.value = FormV2SubmissionState.Error(
+                    "Unable to update form. Your edits were not saved."
+                )
+            }
+        }
+    }
+
+    private suspend fun recoverEditSubmissionUpdate(
+        request: CreateFormSubmissionRequestV2,
+        originalAnswers: List<FormAnswerV2>,
+        template: FormTemplateV2,
+        timeZone: TimeZone
+    ) {
+        when (val result = restApi.getFormSubmissionV2(requireNotNull(request.id), lastSubmissionProtocol)) {
+            is NetworkResult.Success -> {
+                val server = result.value
+                when {
+                    server.archived -> {
+                        _submissionState.value = FormV2SubmissionState.Error(
+                            "This form has been archived and can no longer be updated."
+                        )
+                    }
+                    !FormV2SubmissionComparison.matchesIdentity(request, server) ||
+                        server.answers == null || (server.revision ?: 0) <= 0 -> {
+                        _submissionState.value = FormV2SubmissionState.Error(
+                            "This form is no longer available for editing."
+                        )
+                    }
+                    FormV2SubmissionComparison.matches(request, server) ->
+                        completeVerifiedEditSubmission(server, request, template)
+                    else -> {
+                        _editSubmissionConflict.value = FormV2EditSubmissionConflict(
+                            originalAnswers, request, server, timeZone.id
+                        )
+                        _submissionState.value = FormV2SubmissionState.Error(
+                            "This form changed on the server. Review the differences before updating it."
+                        )
+                    }
+                }
+            }
+            is NetworkResult.Failure -> reportEditHttpError(result.statusCode)
+            is NetworkResult.NetworkException -> throw result.cause
+        }
+    }
+
+    fun confirmEditSubmissionUpdate() {
+        val conflict = _editSubmissionConflict.value ?: return
+        if (!canSubmit) return
+        val template = loadedTemplate ?: return
+        _editSubmissionConflict.value = null
+        if (answerState.toFormAnswers() != conflict.originalAnswers || language != conflict.request.lang) {
+            _submissionState.value = FormV2SubmissionState.Error(
+                "Answers changed. Update again to review the latest differences."
+            )
+            return
+        }
+        _submissionState.value = FormV2SubmissionState.Submitting
+        submissionJob = viewModelScope.launch {
+            try {
+                val replacement = ReplaceFormRequestBodyV2(
+                    requireNotNull(conflict.server.revision),
+                    conflict.request.answers.map { ReplacementFormAnswerV2(it.questionId, it.answer) }
+                )
+                when (val result = restApi.putFormSubmissionV2(
+                    requireNotNull(conflict.request.id), replacement, lastSubmissionProtocol
+                )) {
+                    is NetworkResult.Success -> {
+                        require(result.value.id == conflict.request.id &&
+                            result.value.patientId == conflict.request.patientId &&
+                            result.value.formTemplateId == conflict.request.formTemplateId &&
+                            !result.value.archived &&
+                            (result.value.revision ?: 0) > replacement.expectedRevision) {
+                            "Unexpected V2 update response"
+                        }
+                        completeEditSubmission {
+                            submissionManager.cacheSubmittedForm(result.value, conflict.request, template)
+                        }
+                    }
+                    is NetworkResult.Failure -> {
+                        if (result.statusCode == HTTP_CONFLICT) {
+                            recoverEditSubmissionUpdate(
+                                conflict.request,
+                                conflict.originalAnswers,
+                                template,
+                                TimeZone.getTimeZone(conflict.timeZoneId)
+                            )
+                        } else {
+                            reportEditHttpError(result.statusCode)
+                        }
+                    }
+                    is NetworkResult.NetworkException -> throw result.cause
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: IOException) {
+                reportSubmissionError(exception.message ?: "Network error", networkErrorType(exception))
+            } catch (exception: Exception) {
+                Log.e(javaClass.simpleName, "Failed to resolve submitted V2 form edit", exception)
+                _submissionState.value = FormV2SubmissionState.Error(
+                    "Unable to update form. Your edits were not saved."
+                )
+            }
+        }
+    }
+
+    fun cancelEditSubmissionUpdate() {
+        _editSubmissionConflict.value = null
+    }
+
+    private suspend fun completeVerifiedEditSubmission(
+        submission: FormSubmissionWithAnswersV2,
+        request: CreateFormSubmissionRequestV2,
+        template: FormTemplateV2
+    ) = completeEditSubmission {
+        submissionManager.cacheVerifiedSubmission(submission, request, template)
+    }
+
+    private suspend fun completeEditSubmission(cacheSubmission: suspend () -> Unit) {
+        // Once the server accepted the edit, a local cache failure must not enable another PUT.
+        hasSubmitted = true
+        try {
+            cacheSubmission()
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            editCacheSaveFailed = true
+            Log.e(javaClass.simpleName, "Failed to cache accepted V2 form edit", exception)
+        }
+        _submissionState.value = FormV2SubmissionState.Submitted
+    }
+
+    private suspend fun reportEditHttpError(statusCode: Int) {
+        _submissionState.value = FormV2SubmissionState.Error(
+            when (statusCode) {
+                401 -> "Your session has expired. Please log in again."
+                403 -> "You no longer have permission to update this form."
+                HTTP_NOT_FOUND -> "This form is no longer available for editing."
+                else -> "Server error ($statusCode)"
+            }
+        )
+    }
 
     /** False permits a fresh POST only after a preflight GET explicitly returns 404. */
     private suspend fun verifyExistingSubmission(
@@ -464,7 +734,7 @@ class FormV2RenderingViewModel @Inject constructor(
         val answers = validateAnswers(conflict.validationTemplate(template), conflict.draftRequest.answers, timeZone)
             ?: return
         _submissionState.value = FormV2SubmissionState.Submitting
-        viewModelScope.launch {
+        submissionJob = viewModelScope.launch {
             try {
                 val request = conflict.draftRequest.copy(answers = answers)
                 persistSubmissionDraft(request.patientId, template, conflict.draftRequest.answers, timeZone.id)

@@ -14,6 +14,7 @@ object FormV2SubmissionValidator {
         answers: List<FormAnswerV2>,
         nowSeconds: Long = System.currentTimeMillis() / 1000,
         timeZone: TimeZone = TimeZone.getDefault(),
+        existingDateAnswers: Map<String, String> = emptyMap(),
         onlyQuestionId: String? = null,
     ): FormV2SubmissionValidationResult {
         val questions = template.questions.orEmpty()
@@ -77,9 +78,13 @@ object FormV2SubmissionValidator {
                 return FormV2SubmissionValidationResult.Error(question.id, error)
             }
             if (question.questionType == QuestionTypeEnum.DATE || question.questionType == QuestionTypeEnum.DATETIME) {
-                val seconds = FormV2DateParser.dateToSeconds(
-                    answer.dateAnswer.orEmpty(), question.questionType, timeZone
-                ) ?: return FormV2SubmissionValidationResult.Error(question.id, "Date or time is invalid.")
+                // Only an unchanged server date may bypass local parsing and today's date restrictions.
+                val unchangedDate = answer.dateAnswer?.takeIf {
+                    it == existingDateAnswers[question.id] && it.toLongOrNull() != null
+                }
+                val seconds = unchangedDate?.toLongOrNull()
+                    ?: FormV2DateParser.dateToSeconds(answer.dateAnswer.orEmpty(), question.questionType, timeZone)
+                    ?: return FormV2SubmissionValidationResult.Error(question.id, "Date or time is invalid.")
 
                 val comparisonSeconds = if (question.questionType == QuestionTypeEnum.DATE) {
                     Calendar.getInstance(timeZone).apply {
@@ -93,6 +98,7 @@ object FormV2SubmissionValidator {
                     nowSeconds
                 }
                 val dateError = when {
+                    unchangedDate != null -> null
                     question.allowPastDates == false && seconds < comparisonSeconds -> "Past dates are not allowed."
                     question.allowFutureDates == false && seconds > comparisonSeconds -> "Future dates are not allowed."
                     else -> null
@@ -101,7 +107,7 @@ object FormV2SubmissionValidator {
                     return FormV2SubmissionValidationResult.Error(question.id, dateError)
                 }
                 submissionAnswers.add(formAnswer.copy(
-                    answer = AnswerV2.createDateAnswer(seconds.toString(), answer.comment)
+                    answer = AnswerV2.createDateAnswer(unchangedDate ?: seconds.toString(), answer.comment)
                 ))
             } else {
                 submissionAnswers.add(formAnswer)

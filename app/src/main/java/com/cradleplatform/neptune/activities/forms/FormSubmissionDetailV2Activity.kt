@@ -6,6 +6,8 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
+import android.view.Menu
+import android.view.MenuItem
 import android.widget.CheckBox
 import android.widget.CompoundButton
 import android.widget.LinearLayout
@@ -50,6 +52,7 @@ class FormSubmissionDetailV2Activity : AppCompatActivity() {
     }
 
     private fun updateUIFromState(state: FormSubmissionDetailV2State) {
+        invalidateOptionsMenu()
         val loading = findViewById<View>(R.id.loading_indicator)
         val status = findViewById<TextView>(R.id.status_text)
         val retry = findViewById<View>(R.id.retry_button)
@@ -73,6 +76,35 @@ class FormSubmissionDetailV2Activity : AppCompatActivity() {
                 scroll.visibility = View.VISIBLE
             }
         }
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menuInflater.inflate(R.menu.menu_form_submission_detail_v2, menu)
+        return true
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val form = (viewModel.state.value as? FormSubmissionDetailV2State.Success)?.submission
+        menu.findItem(R.id.formEdit).isVisible = form?.id != null && !form.archived
+        return super.onPrepareOptionsMenu(menu)
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId != R.id.formEdit) return super.onOptionsItemSelected(item)
+        val form = (viewModel.state.value as? FormSubmissionDetailV2State.Success)?.submission
+        if (form?.id != null && !form.archived) {
+            startActivityForResult(
+                FormV2RenderingActivity.makeEditIntent(this, form.formTemplateId, form.patientId, form.id),
+                EDIT_SUBMISSION_REQUEST_CODE
+            )
+        }
+        return true
+    }
+
+    @Deprecated("Replaced by the Activity Result API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == EDIT_SUBMISSION_REQUEST_CODE && resultCode == RESULT_OK) viewModel.loadForm()
     }
 
     private fun renderForm(state: FormSubmissionDetailV2State.Success) {
@@ -179,6 +211,8 @@ class FormSubmissionDetailV2Activity : AppCompatActivity() {
     }
 
     companion object {
+        private const val EDIT_SUBMISSION_REQUEST_CODE = 1
+
         fun makeIntent(context: Context, submissionId: String, patientId: String): Intent =
             Intent(context, FormSubmissionDetailV2Activity::class.java).apply {
                 putExtra(FormSubmissionDetailV2ViewModel.EXTRA_SUBMISSION_ID, submissionId)
