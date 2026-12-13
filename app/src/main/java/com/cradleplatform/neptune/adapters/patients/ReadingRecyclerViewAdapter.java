@@ -238,21 +238,11 @@ public class ReadingRecyclerViewAdapter extends RecyclerView.Adapter<ReadingRecy
 
                 View v = myViewHolder.view;
 
-                myViewHolder.cardView.setOnClickListener(view -> {
-                    // if the reading is uploaded to the server, we dont want to change it locally.
-                    if (currReading.isUploadedToServer()) {
-                        Snackbar.make(
-                                v,
-                                R.string.patient_profile_reading_already_uploaded_snackbar,
-                                Snackbar.LENGTH_LONG
-                        ).show();
-                    } else {
-                        onClickElementListener.onClick(currReading.getId());
-                    }
-                });
+                myViewHolder.cardView.setOnClickListener(view ->
+                        onClickElementListener.onClick(currReading.getId()));
                 myViewHolder.cardView.setOnLongClickListener(view -> {
-                    // if the reading is uploaded to the server, we don't want to delete it locally.
-                    if (currReading.isUploadedToServer()) {
+                    // Readings that are on the server can't be deleted, even if edited locally.
+                    if (currReading.isUploadedToServer() || currReading.getLastServerUpdate() != null) {
                         Snackbar.make(
                                 v,
                                 R.string.patient_profile_reading_already_uploaded_cannot_delete_snackbar,

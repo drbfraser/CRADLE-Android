@@ -223,7 +223,6 @@
     <string name="network_result_error_reading_or_patient_might_already_exist">The reading or patient might already exist; check global patients</string>
     <string name="network_result_error_generic_status_code">Server rejected upload; check server URL in settings. Code %1$d</string>
     <string name="reading_not_pregnant">Not pregnant</string>
-    <string name="patient_profile_reading_already_uploaded_snackbar">This reading is already uploaded to the server, unable to make changes to it.</string>
     <string name="patient_profile_reading_already_uploaded_cannot_delete_snackbar">This reading is already uploaded to the server; cannot delete the reading.</string>
     <string name="patient_profile_reading_referral_pending">Referral pending</string>
     <string name="patient_profile_reading_unknown_referrer">Unknown</string>
@@ -431,7 +430,7 @@
     <string name="reading_activity_patient_number_exists_dialog_use_button">Use existing</string>
     <string name="reading_activity_patient_number_exists_dialog_create_button">Create new</string>
     <string name="reading_activity_title_new_patient">Creating new patient</string>
-    <string name="reading_activity_title_editing_reading">Editing un-uploaded reading</string>
+    <string name="reading_activity_title_editing_reading">Editing reading</string>
     <string name="reading_activity_title_create_new_reading">Creating new reading</string>
     <string name="reading_activity_title_recheck_vitals">Rechecking vitals</string>
     <string name="reading_activity_subtitle_name_and_id">%1$s (ID %2$s)</string>
