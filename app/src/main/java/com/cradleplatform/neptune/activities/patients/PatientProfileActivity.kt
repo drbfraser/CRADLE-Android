@@ -102,9 +102,7 @@ open class PatientProfileActivity : AppCompatActivity() {
     private var patientAssessments: List<Assessment>? = null
     private var patientSubmittedForms: List<FormResponse> = emptyList()
     private var availableWorkflowTemplates: List<WorkflowTemplate> = emptyList()
-
     private var patientSubmittedFormsV2: List<FormSubmissionV2> = emptyList()
-
 
     // Data Model
     @Inject
