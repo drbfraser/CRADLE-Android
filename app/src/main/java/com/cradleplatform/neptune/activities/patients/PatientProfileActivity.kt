@@ -57,6 +57,8 @@ import com.cradleplatform.neptune.adapters.patients.ReadingRecyclerViewAdapter
 import com.cradleplatform.neptune.viewmodel.patients.PatientProfileViewModel
 import com.cradleplatform.neptune.utilities.makeSuccessSnackbar
 import com.cradleplatform.neptune.utilities.makeWarningSnackbar
+import com.cradleplatform.neptune.model.FormSubmissionV2
+import com.cradleplatform.neptune.activities.forms.FormSubmissionDetailV2Activity
 import com.github.mikephil.charting.charts.LineChart
 import com.github.mikephil.charting.data.Entry
 import com.github.mikephil.charting.data.LineData
@@ -100,6 +102,9 @@ open class PatientProfileActivity : AppCompatActivity() {
     private var patientAssessments: List<Assessment>? = null
     private var patientSubmittedForms: List<FormResponse> = emptyList()
     private var availableWorkflowTemplates: List<WorkflowTemplate> = emptyList()
+
+    private var patientSubmittedFormsV2: List<FormSubmissionV2> = emptyList()
+
 
     // Data Model
     @Inject
@@ -192,6 +197,11 @@ open class PatientProfileActivity : AppCompatActivity() {
 
         viewModel.submittedForms.observe(this) { forms ->
             patientSubmittedForms = forms
+            setupReadingsRecyclerView()
+        }
+
+        viewModel.submittedFormsV2.observe(this) { forms ->
+            patientSubmittedFormsV2 = forms ?: emptyList()
             setupReadingsRecyclerView()
         }
 
@@ -714,6 +724,8 @@ open class PatientProfileActivity : AppCompatActivity() {
         if (patientAssessments != null)
             combinedList.addAll(patientAssessments!!.map { i -> i })
         combinedList.addAll(patientSubmittedForms)
+        combinedList.addAll(patientSubmittedFormsV2)
+
         combinedList.sortWith(
             compareByDescending {
                 when (it) {
@@ -721,6 +733,7 @@ open class PatientProfileActivity : AppCompatActivity() {
                     is Referral -> it.dateReferred
                     is Assessment -> it.dateAssessed
                     is FormResponse -> it.dateEdited / 1000
+                    is FormSubmissionV2 -> it.lastEdited
                     else -> Integer.MAX_VALUE.toLong()
                 }
             }
@@ -754,6 +767,9 @@ open class PatientProfileActivity : AppCompatActivity() {
                 }
             }
         )
+        listAdapter.setOnClickFormV2Listener { form ->
+            startActivity(FormSubmissionDetailV2Activity.makeIntent(this, form.id, form.patientId))
+        }
         readingRecyclerview.adapter = listAdapter
     }
 
