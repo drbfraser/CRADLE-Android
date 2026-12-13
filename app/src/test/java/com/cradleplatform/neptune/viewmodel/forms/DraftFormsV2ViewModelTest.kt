@@ -83,7 +83,7 @@ internal class DraftFormsV2ViewModelTest {
     @Test
     fun `failed deletion keeps the list available and can be retried for the same draft`() = runTest {
         val draft = draftFor("uuid-1")
-        every { draft.formTemplateId } returns "template-1"
+        every { draft.draftId } returns "draft-1"
         every { draftDao.observeDraftsByPatientId("uuid-1") } returns flowOf(listOf(draft))
         val viewModel = DraftFormsV2ViewModel(
             draftDao,
@@ -91,13 +91,13 @@ internal class DraftFormsV2ViewModelTest {
             SavedStateHandle(mapOf(DraftFormsV2ViewModel.EXTRA_PATIENT_ID to "uuid-1"))
         )
         val state = awaitSuccess(viewModel)
-        coEvery { draftDao.deleteDraft("uuid-1", "template-1") } throws IllegalStateException("Database unavailable")
+        coEvery { draftDao.deleteDraft("uuid-1", "draft-1") } throws IllegalStateException("Database unavailable")
 
         assertFalse(viewModel.deleteDraft(draft))
         assertEquals(state, viewModel.state.value)
 
-        coEvery { draftDao.deleteDraft("uuid-1", "template-1") } returns 1
+        coEvery { draftDao.deleteDraft("uuid-1", "draft-1") } returns 1
         assertTrue(viewModel.deleteDraft(draft))
-        coVerify(exactly = 2) { draftDao.deleteDraft("uuid-1", "template-1") }
+        coVerify(exactly = 2) { draftDao.deleteDraft("uuid-1", "draft-1") }
     }
 }

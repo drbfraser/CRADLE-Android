@@ -8,6 +8,8 @@ internal class FormV2DraftTest {
     fun `draft identity and timestamps must match its template snapshot`() {
         val draft = validDraft()
 
+        assertThrows(IllegalArgumentException::class.java) { draft.copy(draftId = " ") }
+
         assertThrows(IllegalArgumentException::class.java) { draft.copy(patientId = " ") }
         assertThrows(IllegalArgumentException::class.java) { draft.copy(formTemplateId = "different") }
         assertThrows(IllegalArgumentException::class.java) { draft.copy(formTemplateVersion = 3) }
@@ -28,6 +30,7 @@ internal class FormV2DraftTest {
             questions = emptyList()
         )
         return FormV2Draft(
+            draftId = "draft-1",
             patientId = "patient-1",
             formTemplateId = template.id,
             formTemplateVersion = template.version,

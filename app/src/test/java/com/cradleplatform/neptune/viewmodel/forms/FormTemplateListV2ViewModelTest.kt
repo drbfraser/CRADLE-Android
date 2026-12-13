@@ -237,6 +237,7 @@ internal class FormTemplateListV2ViewModelTest {
     }
 
     private fun draft(template: FormTemplateV2) = FormV2Draft(
+        draftId = "draft-${template.id}",
         patientId = "patient-1",
         formTemplateId = template.id,
         formTemplateVersion = template.version,

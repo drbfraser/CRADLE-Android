@@ -92,6 +92,11 @@ class FormV2RenderingViewModel @Inject constructor(
     }
 
     private val patientId: String? = savedStateHandle[FormTemplateListV2Activity.EXTRA_PATIENT_ID]
+    private val requestedDraftId: String? = savedStateHandle[FormV2RenderingActivity.EXTRA_DRAFT_ID]
+    private val draftId: String = requestedDraftId ?: savedStateHandle.get<String>(STATE_DRAFT_ID)
+        ?: UUID.randomUUID().toString().also { savedStateHandle[STATE_DRAFT_ID] = it }
+    private var draftCreatedAt: Long = savedStateHandle.get<Long>(STATE_DRAFT_CREATED_AT)
+        ?: System.currentTimeMillis().also { savedStateHandle[STATE_DRAFT_CREATED_AT] = it }
     private val editingSubmissionId: String? = savedStateHandle[FormV2RenderingActivity.EXTRA_EDIT_SUBMISSION_ID]
     val isEditingSubmission: Boolean get() = editingSubmissionId != null
     var editingSubmission: FormSubmissionWithAnswersV2? = null
@@ -218,7 +223,7 @@ class FormV2RenderingViewModel @Inject constructor(
     private fun loadTemplate() {
         viewModelScope.launch {
             val savedDraft = try {
-                patientId?.let { formV2DraftDao.getDraft(it, formTemplateId) }
+                patientId?.let { formV2DraftDao.getDraft(it, draftId) }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
@@ -228,12 +233,23 @@ class FormV2RenderingViewModel @Inject constructor(
             }
 
             if (savedDraft != null) {
+                if (savedDraft.draftId != draftId || savedDraft.patientId != patientId ||
+                    savedDraft.formTemplateId != formTemplateId
+                ) {
+                    _state.value = FormV2RenderingState.Error("This draft does not belong to the selected form.")
+                    return@launch
+                }
                 loadedTemplate = savedDraft.formTemplate
                 restoreDraft(savedDraft)
                 _state.value = FormV2RenderingState.Success(
                     savedDraft.formTemplate,
                     hasNewerTemplate = formTemplateManager.hasNewerTemplate(savedDraft.formTemplate)
                 )
+                return@launch
+            }
+
+            if (requestedDraftId != null) {
+                _state.value = FormV2RenderingState.Error("This draft is no longer available.")
                 return@launch
             }
 
@@ -251,6 +267,7 @@ class FormV2RenderingViewModel @Inject constructor(
     }
 
     private fun restoreDraft(draft: FormV2Draft) {
+        draftCreatedAt = draft.createdAt
         answerState.replaceAnswers(draft.answers)
         submissionId = draft.submissionId
         submissionTimeZoneId = draft.submissionTimeZoneId
@@ -344,7 +361,7 @@ class FormV2RenderingViewModel @Inject constructor(
             draftSaveMutex.withLock {
                 try {
                     // Serialize deletion with saves so an older write cannot recreate the draft.
-                    formV2DraftDao.deleteDraft(patient, formTemplateId)
+                    formV2DraftDao.deleteDraft(patient, draftId)
                     hasSavedDraft = false
                     clearSavedDraftStatusJob?.cancel()
                     _draftDeleteState.value = FormV2DraftDeleteState.Deleted
@@ -755,7 +772,7 @@ class FormV2RenderingViewModel @Inject constructor(
                             (result.value.revision ?: 0) > replacement.expectedRevision)
                         // Keep the draft if the accepted update cannot be cached locally.
                         submissionManager.cacheSubmittedForm(result.value, request, template)
-                        deleteSubmittedDraft(request.patientId, template.id)
+                        deleteSubmittedDraft(request.patientId)
                     }
                     is NetworkResult.Failure -> {
                         if (result.statusCode == HTTP_CONFLICT) {
@@ -792,7 +809,7 @@ class FormV2RenderingViewModel @Inject constructor(
             // A local cache failure must not turn an accepted POST into a retry.
             Log.e(javaClass.simpleName, "Failed to cache submitted V2 form", exception)
         }
-        deleteSubmittedDraft(request.patientId, template.id)
+        deleteSubmittedDraft(request.patientId)
     }
 
     private suspend fun completeVerifiedSubmission(
@@ -811,7 +828,7 @@ class FormV2RenderingViewModel @Inject constructor(
             )
             return
         }
-        deleteSubmittedDraft(request.patientId, template.id)
+        deleteSubmittedDraft(request.patientId)
     }
 
     private suspend fun resolveSubmissionLanguage(template: FormTemplateV2): String? {
@@ -868,13 +885,13 @@ class FormV2RenderingViewModel @Inject constructor(
         requestId
     }
 
-    private suspend fun deleteSubmittedDraft(patientId: String, formTemplateId: String) {
+    private suspend fun deleteSubmittedDraft(patientId: String) {
         // Prevent a queued onStop() save from recreating a draft after a successful POST.
         hasSubmitted = true
         clearSavedDraftStatusJob?.cancel()
         try {
             draftSaveMutex.withLock {
-                formV2DraftDao.deleteDraft(patientId, formTemplateId)
+                formV2DraftDao.deleteDraft(patientId, draftId)
                 hasSavedDraft = false
             }
             _submissionState.value = FormV2SubmissionState.Submitted
@@ -902,13 +919,14 @@ class FormV2RenderingViewModel @Inject constructor(
     ): FormV2Draft {
         val now = System.currentTimeMillis()
         return FormV2Draft(
+            draftId = draftId,
             patientId = patientId,
             formTemplateId = template.id,
             formTemplateVersion = template.version,
             formTemplate = template,
             answers = answers,
             language = selectedLanguage,
-            createdAt = now,
+            createdAt = draftCreatedAt,
             updatedAt = now,
             submissionId = submissionId,
             submissionTimeZoneId = submissionTimeZoneId
@@ -916,6 +934,8 @@ class FormV2RenderingViewModel @Inject constructor(
     }
 
     private companion object {
+        const val STATE_DRAFT_ID = "form_v2_active_draft_id"
+        const val STATE_DRAFT_CREATED_AT = "form_v2_draft_created_at"
         const val DRAFT_SAVE_SUCCESS_VISIBLE_MILLIS = 3_000L
         const val HTTP_CONFLICT = 409
         const val HTTP_NOT_FOUND = 404

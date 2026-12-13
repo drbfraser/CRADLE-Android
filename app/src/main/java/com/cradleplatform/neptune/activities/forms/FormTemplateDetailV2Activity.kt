@@ -40,7 +40,7 @@ class FormTemplateDetailV2Activity : AppCompatActivity() {
         recyclerView.layoutManager = LinearLayoutManager(this)
         findViewById<View>(R.id.start_v2_form_button).setOnClickListener {
             startActivity(
-                FormV2RenderingActivity.makeIntent(
+                FormV2RenderingActivity.makeNewIntent(
                     this,
                     intent.getStringExtra(FormTemplateDetailV2ViewModel.EXTRA_TEMPLATE_ID)!!,
                     intent.getStringExtra(FormTemplateListV2Activity.EXTRA_PATIENT_ID),

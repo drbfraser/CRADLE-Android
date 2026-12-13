@@ -2,18 +2,20 @@ package com.cradleplatform.neptune.model
 
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
 import androidx.room.TypeConverters
 import com.cradleplatform.neptune.database.FormV2DraftTypeConverters
 
 /**
  * A locally persisted, unfinished V2 form.
  *
- * The composite primary key enforces the product rule that a patient can have at most one draft
- * for a template. The full template snapshot keeps the questions used by the saved answers
+ * Each draft has its own identity, including drafts for the same patient and template.
+ * The full template snapshot keeps the questions used by the saved answers
  * available even if the server template changes later. Timestamps are epoch milliseconds.
  */
 @Entity(
-    primaryKeys = ["patientId", "formTemplateId"],
+    indices = [Index(value = ["patientId", "updatedAt"])],
     foreignKeys = [
         ForeignKey(
             entity = Patient::class,
@@ -26,6 +28,7 @@ import com.cradleplatform.neptune.database.FormV2DraftTypeConverters
 )
 @TypeConverters(FormV2DraftTypeConverters::class)
 data class FormV2Draft(
+    @PrimaryKey val draftId: String,
     val patientId: String,
     val formTemplateId: String,
     val formTemplateVersion: Int,
@@ -40,6 +43,7 @@ data class FormV2Draft(
     val submissionTimeZoneId: String? = null
 ) {
     init {
+        require(draftId.isNotBlank()) { "A draft requires its own ID" }
         require(patientId.isNotBlank()) { "A draft requires a patient ID" }
         require(formTemplateId.isNotBlank() && formTemplateId == formTemplate.id) {
             "Draft template ID must match its snapshot"

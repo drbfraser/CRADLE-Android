@@ -122,13 +122,16 @@ class MigrationTests {
      */
     @Test
     fun migratePatientTableFromVersion1ToLatest() {
+        // Both fixtures must use the same instant, even if construction crosses a second.
+        val exactPregnancyStart = 1_600_000_000L.toBigInteger()
+        val approximatePregnancyStart = 1_610_000_000L.toBigInteger()
         val patientWithExactDob = FirstVersionAndRecentVersion(
             com.cradleplatform.neptune.database.firstversiondata.model.Patient(
                 id = "1",
                 name = "Exact dob",
                 dateOfBirth = "1989-10-24",
                 isExactDateOfBirth = true,
-                gestationalAge = com.cradleplatform.neptune.database.firstversiondata.model.GestationalAgeWeeks(Weeks(20L)),
+                gestationalAge = com.cradleplatform.neptune.database.firstversiondata.model.GestationalAgeWeeks(exactPregnancyStart),
                 sex = com.cradleplatform.neptune.database.firstversiondata.model.Sex.FEMALE,
                 isPregnant = true,
                 zone = null,
@@ -139,10 +142,11 @@ class MigrationTests {
             ),
             Patient(
                 id = "1",
+                patientNumber = "1",
                 name = "Exact dob",
                 dateOfBirth = "1989-10-24",
                 isExactDateOfBirth = true,
-                gestationalAge = GestationalAgeWeeks(Weeks(20L)),
+                gestationalAge = GestationalAgeWeeks(exactPregnancyStart),
                 sex = Sex.FEMALE,
                 isPregnant = true,
                 zone = null,
@@ -158,7 +162,7 @@ class MigrationTests {
                 name = "Approximate age of 23",
                 dateOfBirth = null,
                 isExactDateOfBirth = false,
-                gestationalAge = com.cradleplatform.neptune.database.firstversiondata.model.GestationalAgeWeeks(Weeks(17)),
+                gestationalAge = com.cradleplatform.neptune.database.firstversiondata.model.GestationalAgeWeeks(approximatePregnancyStart),
                 sex = com.cradleplatform.neptune.database.firstversiondata.model.Sex.OTHER,
                 isPregnant = true,
                 zone = "zone2",
@@ -169,10 +173,11 @@ class MigrationTests {
             ),
             Patient(
                 id = "2",
+                patientNumber = "2",
                 name = "Approximate age of 23",
                 dateOfBirth = null,
                 isExactDateOfBirth = false,
-                gestationalAge = GestationalAgeWeeks(Weeks(17)),
+                gestationalAge = GestationalAgeWeeks(approximatePregnancyStart),
                 sex = Sex.OTHER,
                 isPregnant = true,
                 zone = "zone2",
@@ -199,6 +204,7 @@ class MigrationTests {
             ),
             Patient(
                 id = "3",
+                patientNumber = "3",
                 name = "Has both age and dob -- prefer dob",
                 dateOfBirth = "1954-04-24",
                 isExactDateOfBirth = true,
