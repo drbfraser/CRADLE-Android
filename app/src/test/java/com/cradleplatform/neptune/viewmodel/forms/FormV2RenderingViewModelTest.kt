@@ -70,7 +70,11 @@ internal class FormV2RenderingViewModelTest {
         draftDao = mockk()
         templateDao = mockk()
         submissionManager = mockk()
+        coEvery { submissionManager.getSubmission(any(), any()) } coAnswers {
+            restApi.getFormSubmissionV2(firstArg())
+        }
         coEvery { submissionManager.cacheSubmittedForm(any(), any(), any()) } returns Unit
+        coEvery { submissionManager.cacheVerifiedSubmission(any(), any(), any()) } returns Unit
         coEvery { templateDao.getTemplate(any()) } returns null
         coEvery { templateDao.saveTemplate(any()) } returns Unit
         coEvery { templateDao.getAvailableTemplates() } returns emptyList()
@@ -87,6 +91,505 @@ internal class FormV2RenderingViewModelTest {
     @AfterEach
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `editing loads server answers and language without reading or writing the new form draft`() =
+        runTest(testDispatcher) {
+            val serverAnswer = com.cradleplatform.neptune.model.AnswerWithQuestionV2(
+                "a1", "q1", "submission-1", AnswerV2.createTextAnswer("Existing answer"),
+                QuestionTypeEnum.STRING, "Symptoms", emptyList(), 0
+            )
+            val record = com.cradleplatform.neptune.model.FormSubmissionWithAnswersV2(
+                "submission-1", "template-1", "patient-1", 1, 100, 100, "French", false,
+                listOf(serverAnswer), 3
+            )
+            coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(record, 200)
+            val viewModel = createViewModel(language = "English", editingSubmissionId = "submission-1")
+            runCurrent()
+            assertEquals(FormV2RenderingState.Success(template()), viewModel.state.value)
+            assertEquals("French", viewModel.language)
+            assertEquals(serverAnswer.answer, viewModel.answerState.getAnswer("q1"))
+            assertEquals(record, viewModel.editingSubmission)
+            assertFalse(viewModel.hasUnsavedChanges)
+            viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            assertTrue(viewModel.hasUnsavedChanges)
+            assertFalse(viewModel.canSaveDraft)
+            assertFalse(viewModel.canDeleteDraft)
+            assertTrue(viewModel.canSubmit)
+            viewModel.saveDraft()
+            runCurrent()
+            coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+            coVerify(exactly = 0) { draftDao.upsert(any()) }
+            coVerify(exactly = 0) { restApi.postFormSubmissionV2(any()) }
+        }
+
+    @Test
+    fun `failed edit loading never falls back to a new form draft`() = runTest(testDispatcher) {
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        assertTrue(viewModel.state.value is FormV2RenderingState.Error)
+        assertFalse(viewModel.canSaveDraft)
+        coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+    }
+
+    @Test
+    fun `cached submission can be edited offline and retried after update failure`() = runTest(testDispatcher) {
+        val record = editableSubmission()
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+            NetworkResult.Success(record, 200)
+        coEvery { templateDao.getTemplate("template-1") } returns FormTemplateV2Entity("template-1", template())
+        coEvery { restApi.getFormSubmissionV2(any()) } throws IOException("Offline")
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } throws IOException("Offline")
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+
+        assertEquals(FormV2RenderingState.Success(template()), viewModel.state.value)
+        assertEquals(record.lang, viewModel.language)
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Offline edit"))
+        viewModel.submitForm()
+        runCurrent()
+        assertTrue(viewModel.submissionState.value is FormV2SubmissionState.Error)
+        assertEquals("Offline edit", viewModel.answerState.getAnswer("q1")?.textAnswer)
+        assertTrue(viewModel.canSubmit)
+
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns
+            NetworkResult.Success(submission().copy(revision = 4), 200)
+        viewModel.submitForm()
+        runCurrent()
+        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+        coVerify(exactly = 2) {
+            restApi.putFormSubmissionV2("submission-1", match { it.expectedRevision == 3L })
+        }
+        coVerify(exactly = 0) { restApi.getFormSubmissionV2(any()) }
+        coVerify(exactly = 0) { restApi.getFormTemplateV2(any()) }
+        coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `failed edit loading can retry when a complete submission becomes available`() = runTest(testDispatcher) {
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } throws IOException("Offline")
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        assertTrue(viewModel.state.value is FormV2RenderingState.Error)
+        assertFalse(viewModel.canSubmit)
+
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+            NetworkResult.Success(editableSubmission(), 200)
+        viewModel.retryLoadSubmissionForEditing()
+        assertEquals(FormV2RenderingState.Loading, viewModel.state.value)
+        runCurrent()
+        assertEquals(FormV2RenderingState.Success(template()), viewModel.state.value)
+        assertTrue(viewModel.canSubmit)
+        coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+    }
+
+    @Test
+    fun `editing over HTTP or SMS uses the loaded revision without changing same-template drafts`() = runTest(testDispatcher) {
+        val stored = storeDrafts()
+        val firstDraft = FormV2Draft(
+            draftId = "draft-a",
+            patientId = "patient-1",
+            formTemplateId = "template-1",
+            formTemplateVersion = 1,
+            formTemplate = template(),
+            answers = listOf(FormAnswerV2(questionId = "q1", answer = AnswerV2.createTextAnswer("Draft A"))),
+            language = "French",
+            createdAt = 1,
+            updatedAt = 2,
+            submissionId = "pending-submission-a",
+            submissionTimeZoneId = "America/Vancouver"
+        )
+        val secondDraft = firstDraft.copy(
+            draftId = "draft-b",
+            answers = listOf(FormAnswerV2(questionId = "q1", answer = AnswerV2.createTextAnswer("Draft B"))),
+            submissionId = null,
+            submissionTimeZoneId = null
+        )
+        stored[firstDraft.draftId] = firstDraft
+        stored[secondDraft.draftId] = secondDraft
+        val originalDrafts = stored.toMap()
+        val existing = editableSubmission()
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(existing, 200)
+
+        for (protocol in listOf(Protocol.HTTP, Protocol.SMS)) {
+            coEvery { restApi.putFormSubmissionV2(any(), any(), protocol) } returns NetworkResult.Success(
+                submission().copy(revision = 4), 200
+            )
+            val viewModel = createViewModel(editingSubmissionId = "submission-1")
+            runCurrent()
+            viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            assertEquals(null, viewModel.saveDraft())
+            assertEquals(null, viewModel.deleteDraft())
+
+            viewModel.submitForm(protocol)
+            runCurrent()
+
+            assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+            assertEquals(null, viewModel.saveDraft())
+            assertEquals(originalDrafts, stored)
+            coVerify(exactly = 1) {
+                restApi.putFormSubmissionV2("submission-1", match {
+                    it.expectedRevision == 3L && it.answers.single().answer.textAnswer == "Changed"
+                }, protocol)
+            }
+        }
+        coVerify(exactly = 2) {
+            submissionManager.cacheSubmittedForm(submission().copy(revision = 4), match {
+                it.id == "submission-1" && it.answers.single().answer.textAnswer == "Changed"
+            }, any())
+        }
+        coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `editing another answer preserves server date seconds and comments`() = runTest(testDispatcher) {
+        for (type in listOf(QuestionTypeEnum.DATE, QuestionTypeEnum.DATETIME)) {
+            val original = editableSubmission()
+            val date = original.answers!!.single().copy(
+                questionId = "date", questionType = type,
+                answer = AnswerV2.createDateAnswer("1700000001", "Historical date")
+            )
+            val text = original.answers.single().copy(answer = AnswerV2.createTextAnswer("Existing", "Keep note"))
+            val record = original.copy(answers = listOf(text, date))
+            val dateTemplate = template().copy(questions = template().questions.orEmpty() +
+                template().questions!!.single().copy(
+                    id = "date", questionType = type, allowPastDates = false
+                ))
+            coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+                NetworkResult.Success(record, 200)
+            coEvery { restApi.getFormTemplateV2("template-1") } returns NetworkResult.Success(dateTemplate, 200)
+            coEvery { restApi.putFormSubmissionV2(any(), any()) } returns
+                NetworkResult.Success(submission().copy(revision = 4), 200)
+            val viewModel = createViewModel(editingSubmissionId = "submission-1")
+            runCurrent()
+            viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            viewModel.submitForm()
+            runCurrent()
+
+            assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+            coVerify {
+                restApi.putFormSubmissionV2("submission-1", match { request ->
+                    request.answers.any { it.questionId == "date" && it.answer == date.answer } &&
+                        request.answers.any {
+                            it.questionId == "q1" && it.answer.textAnswer == "Changed" && it.answer.comment == "Keep note"
+                        }
+                })
+            }
+        }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `editing conflict preserves answers and requires an explicit review`() = runTest(testDispatcher) {
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
+            NetworkResult.Success(editableSubmission(), 200),
+            NetworkResult.Success(editableSubmission("Changed on server", revision = 4), 200)
+        )
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns NetworkResult.Failure(ByteArray(0), 409)
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+
+        viewModel.submitForm()
+        runCurrent()
+
+        assertEquals(
+            FormV2SubmissionState.Error("This form changed on the server. Review the differences before updating it."),
+            viewModel.submissionState.value
+        )
+        assertEquals("Changed", viewModel.answerState.getAnswer("q1")?.textAnswer)
+        assertEquals(4, viewModel.editSubmissionConflict.value?.server?.revision)
+        assertTrue(viewModel.canSubmit)
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `accepted edits stay completed when local caching fails`() = runTest(testDispatcher) {
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+            NetworkResult.Success(editableSubmission(), 200)
+        coEvery { submissionManager.cacheSubmittedForm(any(), any(), any()) } throws
+            IllegalStateException("Cache unavailable")
+        coEvery { submissionManager.cacheVerifiedSubmission(any(), any(), any()) } throws
+            IllegalStateException("Cache unavailable")
+        // Cover direct PUT, confirmed PUT, and an already matching server record after 409.
+        for (mode in 0..2) {
+            coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(
+                editableSubmission(if (mode == 2) "Changed" else "Server change", revision = 4), 200
+            )
+            coEvery { restApi.putFormSubmissionV2(any(), any()) } returnsMany listOf(
+                if (mode == 0) NetworkResult.Success(submission().copy(revision = 4), 200)
+                else NetworkResult.Failure(ByteArray(0), 409),
+                NetworkResult.Success(submission().copy(revision = 5), 200)
+            )
+            val viewModel = createViewModel(editingSubmissionId = "submission-1")
+            runCurrent()
+            viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            viewModel.submitForm()
+            runCurrent()
+            if (mode == 1) {
+                viewModel.confirmEditSubmissionUpdate()
+                runCurrent()
+            }
+            assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+            assertTrue(viewModel.editCacheSaveFailed)
+            assertFalse(viewModel.canSubmit)
+            assertFalse(viewModel.canEditAnswers)
+            viewModel.submitForm()
+            runCurrent()
+        }
+        coVerify(exactly = 4) { restApi.putFormSubmissionV2(any(), any()) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `editing conflict confirmation uses the revision returned by GET`() = runTest(testDispatcher) {
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
+            NetworkResult.Success(editableSubmission(), 200),
+            NetworkResult.Success(editableSubmission("Changed on server", revision = 4), 200)
+        )
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returnsMany listOf(
+            NetworkResult.Failure(ByteArray(0), 409),
+            NetworkResult.Success(submission().copy(revision = 5), 200)
+        )
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+
+        viewModel.submitForm()
+        runCurrent()
+        viewModel.confirmEditSubmissionUpdate()
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+        coVerify {
+            restApi.putFormSubmissionV2("submission-1", match { it.expectedRevision == 4L })
+        }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `cancelling SMS edit requests retains answers and stops the update job`() = runTest(testDispatcher) {
+        for (confirmConflict in listOf(false, true)) {
+            coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+                NetworkResult.Success(editableSubmission(), 200)
+            coEvery { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) } returns
+                NetworkResult.Success(editableSubmission("Server change", revision = 4), 200)
+            var cancelled = false
+            var requests = 0
+            coEvery { restApi.putFormSubmissionV2(any(), any(), Protocol.SMS) } coAnswers {
+                requests++
+                if (confirmConflict && requests == 1) NetworkResult.Failure(ByteArray(0), 409) else {
+                    try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } finally {
+                        cancelled = true
+                    }
+                }
+            }
+            val viewModel = createViewModel(editingSubmissionId = "submission-1")
+            runCurrent()
+            viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            viewModel.submitForm(Protocol.SMS)
+            runCurrent()
+            if (confirmConflict) {
+                viewModel.confirmEditSubmissionUpdate()
+                runCurrent()
+            }
+            viewModel.cancelSubmission()
+            runCurrent()
+            assertTrue(cancelled)
+            assertEquals(FormV2SubmissionState.Idle, viewModel.submissionState.value)
+            assertEquals("Changed", viewModel.answerState.getAnswer("q1")?.textAnswer)
+            assertTrue(viewModel.canSubmit)
+        }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `SMS edit retry and conflict confirmation keep the selected protocol`() = runTest(testDispatcher) {
+        coEvery { submissionManager.getSubmission("submission-1", "patient-1") } returns
+            NetworkResult.Success(editableSubmission(), 200)
+        coEvery { restApi.putFormSubmissionV2(any(), any(), Protocol.SMS) } throws SMSTimeoutException("Timeout")
+        coEvery { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) } returns
+            NetworkResult.Success(editableSubmission("Server change", revision = 4), 200)
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+        val error = backgroundScope.async { viewModel.submissionErrors.first() }
+        viewModel.submitForm(Protocol.SMS)
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Error("Timeout"), viewModel.submissionState.value)
+        assertTrue(error.isCompleted)
+        assertEquals(FormV2SubmissionErrorType.SMS_TIMEOUT, error.await())
+        assertEquals("Changed", viewModel.answerState.getAnswer("q1")?.textAnswer)
+        assertTrue(viewModel.canSubmit)
+        assertFalse(viewModel.canSaveDraft)
+        coEvery { restApi.putFormSubmissionV2(any(), any(), Protocol.SMS) } returnsMany listOf(
+            NetworkResult.Failure(ByteArray(0), 409),
+            NetworkResult.Success(submission().copy(revision = 5), 200)
+        )
+        viewModel.submitForm(viewModel.lastSubmissionProtocol)
+        runCurrent()
+        assertEquals(4L, viewModel.editSubmissionConflict.value?.server?.revision)
+        viewModel.confirmEditSubmissionUpdate()
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+        coVerify(exactly = 3) { restApi.putFormSubmissionV2("submission-1", any(), Protocol.SMS) }
+        coVerify(exactly = 1) {
+            restApi.putFormSubmissionV2("submission-1", match { it.expectedRevision == 4L }, Protocol.SMS)
+        }
+        coVerify(exactly = 1) { restApi.getFormSubmissionV2("submission-1", Protocol.SMS) }
+        coVerify(exactly = 0) { restApi.putFormSubmissionV2(any(), any(), Protocol.HTTP) }
+        coVerify(exactly = 0) { restApi.getFormSubmissionV2(any(), Protocol.HTTP) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `editing conflict retries do not overwrite a newer server revision automatically`() = runTest(testDispatcher) {
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
+            NetworkResult.Success(editableSubmission(), 200),
+            NetworkResult.Success(editableSubmission("First server change", revision = 4), 200),
+            NetworkResult.Success(editableSubmission("Second server change", revision = 5), 200)
+        )
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns NetworkResult.Failure(ByteArray(0), 409)
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+
+        viewModel.submitForm()
+        runCurrent()
+        viewModel.confirmEditSubmissionUpdate()
+        runCurrent()
+
+        assertEquals(5, viewModel.editSubmissionConflict.value?.server?.revision)
+        coVerify(exactly = 2) { restApi.putFormSubmissionV2(any(), any()) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+    }
+
+    @Test
+    fun `editing conflict completes when the server already has the same answers`() = runTest(testDispatcher) {
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
+            NetworkResult.Success(editableSubmission(), 200),
+            NetworkResult.Success(editableSubmission("Changed", revision = 4), 200)
+        )
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns NetworkResult.Failure(ByteArray(0), 409)
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+
+        viewModel.submitForm()
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+        assertEquals(null, viewModel.editSubmissionConflict.value)
+        coVerify { submissionManager.cacheVerifiedSubmission(any(), any(), any()) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `edit confirmation compares original dates while PUT uses normalized dates`() = runTest(testDispatcher) {
+        val dateTemplate = template().copy(questions = template().questions?.map {
+            it.copy(questionType = QuestionTypeEnum.DATE)
+        })
+        coEvery { restApi.getFormTemplateV2("template-1") } returns NetworkResult.Success(dateTemplate, 200)
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
+            NetworkResult.Success(editableSubmission(), 200),
+            NetworkResult.Success(editableSubmission("Server change", revision = 4), 200)
+        )
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returnsMany listOf(
+            NetworkResult.Failure(ByteArray(0), 409),
+            NetworkResult.Success(submission().copy(revision = 5), 200)
+        )
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createDateAnswer("2026-11-30"))
+        viewModel.submitForm()
+        runCurrent()
+
+        val conflict = requireNotNull(viewModel.editSubmissionConflict.value)
+        assertEquals("2026-11-30", conflict.originalAnswers.single().answer.dateAnswer)
+        assertTrue(conflict.request.answers.single().answer.dateAnswer?.toLongOrNull() != null)
+        viewModel.confirmEditSubmissionUpdate()
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+        coVerify {
+            restApi.putFormSubmissionV2("submission-1", match {
+                it.expectedRevision == 4L && it.answers.single().answer == conflict.request.answers.single().answer
+            })
+        }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `edit confirmation accepts cleared optional input and sends an empty replacement`() = runTest(testDispatcher) {
+        val optionalTemplate = template().copy(questions = template().questions?.map { it.copy(required = false) })
+        coEvery { restApi.getFormTemplateV2("template-1") } returns NetworkResult.Success(optionalTemplate, 200)
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
+            NetworkResult.Success(editableSubmission(), 200),
+            NetworkResult.Success(editableSubmission("Server change", revision = 4), 200)
+        )
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returnsMany listOf(
+            NetworkResult.Failure(ByteArray(0), 409),
+            NetworkResult.Success(submission().copy(revision = 5), 200)
+        )
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer(""))
+        viewModel.submitForm()
+        runCurrent()
+        assertEquals("", viewModel.editSubmissionConflict.value?.originalAnswers?.single()?.answer?.textAnswer)
+        assertTrue(requireNotNull(viewModel.editSubmissionConflict.value).request.answers.isEmpty())
+
+        viewModel.confirmEditSubmissionUpdate()
+        runCurrent()
+        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+        coVerify {
+            restApi.putFormSubmissionV2("submission-1", match { it.expectedRevision == 4L && it.answers.isEmpty() })
+        }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+    }
+
+    @Test
+    fun `edit confirmation rejects input changed after reviewing the conflict`() = runTest(testDispatcher) {
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returnsMany listOf(
+            NetworkResult.Success(editableSubmission(), 200),
+            NetworkResult.Success(editableSubmission("Server change", revision = 4), 200)
+        )
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns NetworkResult.Failure(ByteArray(0), 409)
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Reviewed edit"))
+        viewModel.submitForm()
+        runCurrent()
+
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Later edit"))
+        viewModel.confirmEditSubmissionUpdate()
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Error(
+            "Answers changed. Update again to review the latest differences."
+        ), viewModel.submissionState.value)
+        assertEquals("Later edit", viewModel.answerState.getAnswer("q1")?.textAnswer)
+        coVerify(exactly = 1) { restApi.putFormSubmissionV2(any(), any()) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
     }
 
     @Test
@@ -1073,6 +1576,7 @@ internal class FormV2RenderingViewModelTest {
     private fun createViewModel(
         patientId: String? = "patient-1",
         language: String? = null,
+        editingSubmissionId: String? = null,
         submissionApi: RestApi = restApi,
         savedState: SavedStateHandle? = null
     ) = FormV2RenderingViewModel(
@@ -1085,6 +1589,7 @@ internal class FormV2RenderingViewModelTest {
             FormTemplateDetailV2ViewModel.EXTRA_TEMPLATE_ID to "template-1",
             FormTemplateListV2Activity.EXTRA_PATIENT_ID to patientId,
             FormV2RenderingActivity.EXTRA_LANGUAGE to language,
+            FormV2RenderingActivity.EXTRA_EDIT_SUBMISSION_ID to editingSubmissionId,
         )),
     )
 
@@ -1166,5 +1671,13 @@ internal class FormV2RenderingViewModelTest {
         lastEdited = 0,
         lang = "English",
         archived = false,
+    )
+
+    private fun editableSubmission(answer: String = "Existing", revision: Long = 3) = com.cradleplatform.neptune.model.FormSubmissionWithAnswersV2(
+        "submission-1", "template-1", "patient-1", 1, 100, 100, "English", false,
+        listOf(com.cradleplatform.neptune.model.AnswerWithQuestionV2(
+            "answer-1", "q1", "submission-1", AnswerV2.createTextAnswer(answer),
+            QuestionTypeEnum.STRING, "Symptoms", emptyList(), 0
+        )), revision
     )
 }

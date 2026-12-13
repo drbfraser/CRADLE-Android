@@ -1,6 +1,7 @@
 package com.cradleplatform.neptune.viewmodel.forms
 
 import com.cradleplatform.neptune.model.CreateFormSubmissionRequestV2
+import com.cradleplatform.neptune.model.FormAnswerV2
 import com.cradleplatform.neptune.model.FormSubmissionWithAnswersV2
 import com.cradleplatform.neptune.model.FormTemplateV2
 
@@ -24,3 +25,10 @@ data class FormV2SubmissionConflict(
         })
     }
 }
+
+data class FormV2EditSubmissionConflict(
+    val originalAnswers: List<FormAnswerV2>,
+    val request: CreateFormSubmissionRequestV2,
+    val server: FormSubmissionWithAnswersV2,
+    val timeZoneId: String
+)

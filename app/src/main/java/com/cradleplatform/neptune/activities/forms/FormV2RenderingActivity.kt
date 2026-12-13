@@ -38,6 +38,7 @@ import com.cradleplatform.neptune.model.FormV2Draft
 import com.cradleplatform.neptune.model.FormTemplateQuestionV2
 import com.cradleplatform.neptune.model.QuestionTypeEnum
 import com.cradleplatform.neptune.model.getTranslation
+import com.cradleplatform.neptune.utilities.DateUtil
 import com.cradleplatform.neptune.utilities.Protocol
 import com.cradleplatform.neptune.utilities.connectivity.api24.ConnectivityOptions
 import com.cradleplatform.neptune.utilities.connectivity.api24.NetworkStateManager
@@ -49,6 +50,7 @@ import com.cradleplatform.neptune.viewmodel.forms.FormV2RenderingViewModel
 import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionState
 import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionErrorType
 import com.cradleplatform.neptune.viewmodel.forms.FormV2SubmissionConflict
+import com.cradleplatform.neptune.viewmodel.forms.FormV2EditSubmissionConflict
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.cradleplatform.neptune.http_sms_service.sms.ui.SmsTransmissionDialogFragment
 import dagger.hilt.android.AndroidEntryPoint
@@ -57,6 +59,7 @@ import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.Locale
 import javax.inject.Inject
+import org.threeten.bp.format.DateTimeFormatter
 
 /**
  * Renders V2 answers, saves local drafts, and submits validated forms over HTTP or SMS.
@@ -76,6 +79,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
     private var isLeavingForm = false
     private var submissionErrorDialog: AlertDialog? = null
     private var submissionConflictDialog: AlertDialog? = null
+    private var editSubmissionConflictDialog: AlertDialog? = null
     private var navigationDialog: AlertDialog? = null
     private var submissionModeDialog: android.app.AlertDialog? = null
     private var draftDeleteDialog: android.app.AlertDialog? = null
@@ -99,7 +103,12 @@ class FormV2RenderingActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_form_v2_rendering)
-        supportActionBar?.title = getString(R.string.create_new_form)
+        supportActionBar?.title = getString(
+            if (viewModel.isEditingSubmission) R.string.form_v2_edit_submission else R.string.create_new_form
+        )
+        if (viewModel.isEditingSubmission) {
+            supportActionBar?.subtitle = getString(R.string.form_v2_edit_submission)
+        }
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         onBackPressedDispatcher.addCallback(this, formBackCallback)
 
@@ -125,6 +134,9 @@ class FormV2RenderingActivity : AppCompatActivity() {
                     viewModel.submissionConflict.collectLatest { showSubmissionConflict(it) }
                 }
                 launch {
+                    viewModel.editSubmissionConflict.collectLatest { showEditSubmissionConflict(it) }
+                }
+                launch {
                     viewModel.draftDeleteState.collectLatest { state -> renderDraftDeleteState(state) }
                 }
             }
@@ -139,11 +151,13 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         submissionConflictDialog?.dismiss()
+        editSubmissionConflictDialog?.dismiss()
         submissionErrorDialog?.dismiss()
         navigationDialog?.dismiss()
         submissionModeDialog?.dismiss()
         draftDeleteDialog?.dismiss()
-        smsTransmissionDialog?.dismiss()
+        smsTransmissionDialog?.onDismissListener = null
+        if (!isChangingConfigurations) smsTransmissionDialog?.dismissAllowingStateLoss()
         super.onDestroy()
     }
 
@@ -155,9 +169,13 @@ class FormV2RenderingActivity : AppCompatActivity() {
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
         val patientId = intent.getStringExtra(FormTemplateListV2Activity.EXTRA_PATIENT_ID)
         menu.findItem(R.id.formSubmit)?.apply {
-            isVisible = !patientId.isNullOrBlank()
+            isVisible = !patientId.isNullOrBlank() && !viewModel.isEditingSubmission
             isEnabled = viewModel.canSubmit && !isLeavingForm &&
                 viewModel.draftSaveState.value != FormV2DraftSaveState.Saving
+        }
+        menu.findItem(R.id.formUpdate)?.apply {
+            isVisible = viewModel.isEditingSubmission && viewModel.state.value is FormV2RenderingState.Success
+            isEnabled = viewModel.canSubmit && !isLeavingForm
         }
         menu.findItem(R.id.formDelete)?.apply {
             isVisible = viewModel.hasSavedDraft
@@ -172,6 +190,10 @@ class FormV2RenderingActivity : AppCompatActivity() {
             true
         }
         R.id.formSubmit -> {
+            if (viewModel.canSubmit && !isLeavingForm) showFormSubmissionModeDialog()
+            true
+        }
+        R.id.formUpdate -> {
             if (viewModel.canSubmit && !isLeavingForm) showFormSubmissionModeDialog()
             true
         }
@@ -198,8 +220,10 @@ class FormV2RenderingActivity : AppCompatActivity() {
             }
         }
 
-        builder.setNeutralButton(R.string.form_v2_save_and_send_later) { _, _ ->
-            saveDraftAndLeave()
+        if (!viewModel.isEditingSubmission) {
+            builder.setNeutralButton(R.string.form_v2_save_and_send_later) { _, _ ->
+                saveDraftAndLeave()
+            }
         }
         builder.setNegativeButton(R.string.SMS) { _, _ ->
             submitForm(Protocol.SMS)
@@ -268,17 +292,24 @@ class FormV2RenderingActivity : AppCompatActivity() {
             FormV2SubmissionErrorType.AUTH_ERROR -> R.string.form_submission_auth_error_message
             FormV2SubmissionErrorType.PERMISSION_ERROR -> R.string.form_v2_submission_permission_error_message
         }
+        val editMessageRes = if (viewModel.isEditingSubmission) when (errorType) {
+            FormV2SubmissionErrorType.NETWORK_ERROR -> R.string.form_v2_update_network_error
+            FormV2SubmissionErrorType.SMS_RELAY_MISSING -> R.string.form_v2_update_sms_relay_missing
+            FormV2SubmissionErrorType.SMS_PERMISSION_MISSING -> R.string.form_v2_update_sms_permission_missing
+            FormV2SubmissionErrorType.SMS_TIMEOUT -> R.string.form_v2_update_sms_timeout
+            else -> messageRes
+        } else messageRes
         val builder = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.form_submission_error_title)
             .setIcon(R.drawable.ic_baseline_warning_24)
-            .setMessage(messageRes)
+            .setMessage(editMessageRes)
         if (errorType == FormV2SubmissionErrorType.SERVER_ERROR ||
             errorType == FormV2SubmissionErrorType.NETWORK_ERROR ||
             errorType == FormV2SubmissionErrorType.SMS_TIMEOUT
         ) {
             builder.setPositiveButton(R.string.form_submission_retry) { _, _ -> submitForm() }
         }
-        if (errorType != FormV2SubmissionErrorType.AUTH_ERROR) {
+        if (!viewModel.isEditingSubmission && errorType != FormV2SubmissionErrorType.AUTH_ERROR) {
             builder.setNeutralButton(R.string.form_submission_save_draft) { _, _ ->
                 saveDraftAndLeave()
             }
@@ -305,6 +336,30 @@ class FormV2RenderingActivity : AppCompatActivity() {
                 viewModel.cancelSubmissionUpdate()
             }
             .setOnCancelListener { viewModel.cancelSubmissionUpdate() }
+            .show()
+    }
+
+    private fun showEditSubmissionConflict(conflict: FormV2EditSubmissionConflict?) {
+        editSubmissionConflictDialog?.dismiss()
+        editSubmissionConflictDialog = null
+        if (conflict == null || isLeavingForm || isFinishing) return
+        val template = (viewModel.state.value as? FormV2RenderingState.Success)?.template ?: return
+        editSubmissionConflictDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.form_v2_edit_conflict_title)
+            .setMessage(
+                FormV2ConflictMessage.build(
+                    this, conflict.request, conflict.server, conflict.timeZoneId, template
+                )
+            )
+            .setPositiveButton(R.string.form_v2_edit_conflict_update) { _, _ ->
+                viewModel.confirmEditSubmissionUpdate()
+                highlightedQuestionId = null
+                renderSubmissionState(viewModel.submissionState.value)
+            }
+            .setNegativeButton(R.string.form_v2_edit_conflict_keep_editing) { _, _ ->
+                viewModel.cancelEditSubmissionUpdate()
+            }
+            .setOnCancelListener { viewModel.cancelEditSubmissionUpdate() }
             .show()
     }
 
@@ -347,14 +402,15 @@ class FormV2RenderingActivity : AppCompatActivity() {
         viewModel.submitForm(protocol)
         // Validation is synchronous; reveal the result even when StateFlow has not changed.
         highlightedQuestionId = null
-        val state = viewModel.submissionState.value
-        if (protocol == Protocol.SMS && state == FormV2SubmissionState.Submitting) {
-            openSmsTransmissionDialog()
-        }
         renderSubmissionState(viewModel.submissionState.value)
     }
 
     private fun renderSubmissionState(state: FormV2SubmissionState) {
+        if (state == FormV2SubmissionState.Submitting && viewModel.lastSubmissionProtocol == Protocol.SMS) {
+            openSmsTransmissionDialog()
+        } else {
+            closeSmsTransmissionDialog()
+        }
         renderQuestionError(state)
         val status = findViewById<TextView>(R.id.form_v2_submission_status)
         status.text = when (state) {
@@ -369,8 +425,19 @@ class FormV2RenderingActivity : AppCompatActivity() {
         updateSubmissionControls()
         if (state == FormV2SubmissionState.Submitted && !isLeavingForm) {
             isLeavingForm = true
-            Toast.makeText(this, R.string.form_submission_success, Toast.LENGTH_LONG).show()
-            returnToPatientProfile()
+            val successMessage = if (viewModel.isEditingSubmission) {
+                if (viewModel.editCacheSaveFailed) R.string.form_v2_update_cache_failed
+                else R.string.form_v2_update_success
+            } else {
+                R.string.form_submission_success
+            }
+            Toast.makeText(this, successMessage, Toast.LENGTH_LONG).show()
+            if (viewModel.isEditingSubmission) {
+                setResult(RESULT_OK)
+                finish()
+            } else {
+                returnToPatientProfile()
+            }
         }
     }
 
@@ -446,7 +513,15 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
         when (state) {
             FormV2RenderingState.Loading -> status.text = getString(R.string.form_v2_rendering_loading)
-            is FormV2RenderingState.Error -> status.text = state.message
+            is FormV2RenderingState.Error -> {
+                status.text = state.message
+                if (viewModel.isEditingSubmission) {
+                    content.addView(Button(this).apply {
+                        setText(R.string.form_submission_retry)
+                        setOnClickListener { viewModel.retryLoadSubmissionForEditing() }
+                    })
+                }
+            }
             is FormV2RenderingState.Success -> {
                 val formName = state.template.classification.name.getTranslation(viewModel.language)
                 supportActionBar?.title = formName ?: getString(R.string.create_new_form)
@@ -520,7 +595,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                 if (value.isEmpty()) {
                                     viewModel.answerState.removeAnswer(question.id)
                                 } else if (question.questionType == QuestionTypeEnum.STRING) {
-                                    viewModel.answerState.setAnswer(
+                                    viewModel.updateAnswer(
                                         question.id,
                                         AnswerV2.createTextAnswer(value)
                                     )
@@ -529,7 +604,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                     if (number == null) {
                                         viewModel.answerState.removeAnswer(question.id)
                                     } else {
-                                        viewModel.answerState.setAnswer(
+                                        viewModel.updateAnswer(
                                             question.id,
                                             AnswerV2.createNumericAnswer(number)
                                         )
@@ -539,7 +614,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                     if (number == null) {
                                         viewModel.answerState.removeAnswer(question.id)
                                     } else {
-                                        viewModel.answerState.setAnswer(
+                                        viewModel.updateAnswer(
                                             question.id,
                                             AnswerV2.createNumericAnswer(number)
                                         )
@@ -606,7 +681,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                     if (selectedIndex == null) {
                         viewModel.answerState.removeAnswer(question.id)
                     } else {
-                        viewModel.answerState.setAnswer(
+                        viewModel.updateAnswer(
                             question.id,
                             AnswerV2.createMcAnswer(listOf(selectedIndex))
                         )
@@ -631,7 +706,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                         if (selectedIndices.isEmpty()) {
                             viewModel.answerState.removeAnswer(question.id)
                         } else {
-                            viewModel.answerState.setAnswer(
+                            viewModel.updateAnswer(
                                 question.id,
                                 AnswerV2.createMcAnswer(selectedIndices.sorted())
                             )
@@ -645,8 +720,12 @@ class FormV2RenderingActivity : AppCompatActivity() {
 
     private fun makeDateInput(question: FormTemplateQuestionV2): Button {
         val button = Button(this).apply {
-            text = viewModel.answerState.getAnswer(question.id)?.dateAnswer
-                ?: getString(R.string.form_v2_rendering_date_hint)
+            val raw = viewModel.answerState.getAnswer(question.id)?.dateAnswer
+            val seconds = raw?.toLongOrNull()
+            val pattern = if (question.questionType == QuestionTypeEnum.DATE) "yyyy-MM-dd" else "yyyy-MM-dd HH:mm:ss"
+            text = seconds?.let {
+                DateUtil.getZoneTimeFromLong(it)?.format(DateTimeFormatter.ofPattern(pattern))
+            } ?: raw ?: getString(R.string.form_v2_rendering_date_hint)
         }
         button.setOnClickListener {
             val now = Calendar.getInstance()
@@ -662,7 +741,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                     )
                     if (question.questionType == QuestionTypeEnum.DATE) {
                         button.text = date
-                        viewModel.answerState.setAnswer(question.id, AnswerV2.createDateAnswer(date))
+                        viewModel.updateAnswer(question.id, AnswerV2.createDateAnswer(date))
                         onAnswerChanged()
                     } else {
                         TimePickerDialog(
@@ -678,7 +757,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                                     )
                                     button.text = value
                                     button.error = null
-                                    viewModel.answerState.setAnswer(
+                                    viewModel.updateAnswer(
                                         question.id,
                                         AnswerV2.createDateAnswer(value)
                                     )
@@ -743,7 +822,7 @@ class FormV2RenderingActivity : AppCompatActivity() {
                 { _, hour, minute ->
                     val value = String.format(Locale.ROOT, "%02d:%02d", hour, minute)
                     text = value
-                    viewModel.answerState.setAnswer(question.id, AnswerV2.createDateAnswer(value))
+                    viewModel.updateAnswer(question.id, AnswerV2.createDateAnswer(value))
                 },
                 now.get(Calendar.HOUR_OF_DAY),
                 now.get(Calendar.MINUTE),
@@ -753,16 +832,24 @@ class FormV2RenderingActivity : AppCompatActivity() {
     }
 
     private fun openSmsTransmissionDialog() {
-        if (smsTransmissionDialog?.isAdded == true) return
-        val dialog = SmsTransmissionDialogFragment().apply {
-            onDismissListener = {
-                if (viewModel.submissionState.value == FormV2SubmissionState.Submitting) {
-                    viewModel.cancelSubmission()
-                }
-            }
+        if (supportFragmentManager.isStateSaved || isFinishing) return
+        val tag = "$TAG::${SmsTransmissionDialogFragment.TAG}"
+        val dialog = supportFragmentManager.findFragmentByTag(tag) as? SmsTransmissionDialogFragment
+            ?: SmsTransmissionDialogFragment()
+        dialog.onDismissListener = {
+            viewModel.cancelSubmission()
         }
-        dialog.show(supportFragmentManager, "$TAG::${SmsTransmissionDialogFragment.TAG}")
         smsTransmissionDialog = dialog
+        if (!dialog.isAdded) dialog.showNow(supportFragmentManager, tag)
+    }
+
+    private fun closeSmsTransmissionDialog() {
+        val dialog = smsTransmissionDialog ?: supportFragmentManager.findFragmentByTag(
+            "$TAG::${SmsTransmissionDialogFragment.TAG}"
+        ) as? SmsTransmissionDialogFragment
+        dialog?.onDismissListener = null
+        dialog?.dismissAllowingStateLoss()
+        smsTransmissionDialog = null
     }
 
     @Suppress("DEPRECATION")
@@ -775,6 +862,10 @@ class FormV2RenderingActivity : AppCompatActivity() {
         private const val TAG = "FormV2RenderingActivity"
         const val EXTRA_LANGUAGE = "form_v2_language"
         const val EXTRA_DRAFT_ID = "form_v2_draft_id"
+        const val EXTRA_EDIT_SUBMISSION_ID = "form_v2_edit_submission_id"
+
+        fun makeEditIntent(context: Context, templateId: String, patientId: String, submissionId: String): Intent =
+            makeNewIntent(context, templateId, patientId).putExtra(EXTRA_EDIT_SUBMISSION_ID, submissionId)
 
         fun makeNewIntent(
             context: Context,
