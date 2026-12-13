@@ -100,6 +100,59 @@ class FormV2DraftDaoTests {
     }
 
     @Test
+    fun sameTemplateDraftsSurviveReopenAndCanBeUpdatedAndDeletedIndependently() = runBlocking {
+        val first = draft(draftId = "first").copy(answers = listOf(
+            FormAnswerV2(questionId = "q", answer = AnswerV2.createTextAnswer("first answer"))
+        ))
+        val second = draft(draftId = "second").copy(language = "French", answers = listOf(
+            FormAnswerV2(questionId = "q", answer = AnswerV2.createTextAnswer("second answer"))
+        ))
+        database.formV2DraftDao().upsert(first)
+        database.formV2DraftDao().upsert(second)
+        database.close()
+        database = openDatabase()
+        val dao = database.formV2DraftDao()
+        assertEquals(first, dao.getDraft("patient-1", "first"))
+        assertEquals(second, dao.getDraft("patient-1", "second"))
+
+        val edited = first.copy(language = "French", updatedAt = 3000L)
+        dao.upsert(edited)
+        assertEquals(edited, dao.getDraft("patient-1", "first"))
+        assertEquals(second, dao.getDraft("patient-1", "second"))
+        assertEquals(1, dao.deleteDraft("patient-1", "first"))
+        assertNull(dao.getDraft("patient-1", "first"))
+        assertEquals(second, dao.getDraft("patient-1", "second"))
+        assertEquals(1, countDrafts())
+    }
+
+    @Test
+    fun duplicateDraftIdIsRejectedByThePrimaryKey() = runBlocking {
+        val saved = draft()
+        database.formV2DraftDao().upsert(saved)
+        try {
+            database.openHelper.writableDatabase.execSQL("INSERT INTO FormV2Draft SELECT * FROM FormV2Draft")
+            fail("A draft ID must remain unique")
+        } catch (_: SQLiteConstraintException) {
+            assertEquals(1, countDrafts())
+            assertEquals(saved, database.formV2DraftDao().getDraft(saved.patientId, saved.draftId))
+        }
+    }
+
+    @Test
+    fun patientIdUpdateCascadesToEveryDraft() = runBlocking {
+        val first = draft(draftId = "first")
+        val second = draft(draftId = "second")
+        val dao = database.formV2DraftDao()
+        dao.upsert(first)
+        dao.upsert(second)
+        database.openHelper.writableDatabase.execSQL("UPDATE Patient SET id = 'renamed' WHERE id = 'patient-1'")
+        assertEquals(first.copy(patientId = "renamed"), dao.getDraft("renamed", "first"))
+        assertEquals(second.copy(patientId = "renamed"), dao.getDraft("renamed", "second"))
+        assertNull(dao.getDraft("patient-1", "first"))
+        assertNull(dao.getDraft("patient-1", "second"))
+    }
+
+    @Test
     fun concurrentUpsertsStillCreateOnlyOneRow() = runBlocking {
         val dao = database.formV2DraftDao()
         (1..10).map { value ->
@@ -133,8 +186,10 @@ class FormV2DraftDaoTests {
     @Test
     fun patientDeletionCascadesAndMissingPatientCannotHaveADraft() = runBlocking {
         database.formV2DraftDao().upsert(draft())
+        database.formV2DraftDao().upsert(draft(draftId = "second"))
         database.patientDao().deleteById("patient-1")
         assertNull(database.formV2DraftDao().getDraft("patient-1", "patient-1-template-1"))
+        assertNull(database.formV2DraftDao().getDraft("patient-1", "second"))
         try {
             database.formV2DraftDao().upsert(draft())
             fail("Expected the patient foreign key to reject the draft")

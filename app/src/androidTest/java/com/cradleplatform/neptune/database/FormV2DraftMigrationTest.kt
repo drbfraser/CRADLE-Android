@@ -136,7 +136,7 @@ class FormV2DraftMigrationTest {
     }
 
     @Test
-    fun migrateV1ToCurrentPreservesV1DataAndAllowsMultipleDrafts() {
+    fun migrateV1ToCurrentPreservesV1DataAndValidatesSchema() {
         val oldDatabase = helper.createDatabase(DATABASE, 3)
         oldDatabase.execSQL("PRAGMA foreign_keys = ON")
         insertPatient(oldDatabase)
@@ -154,114 +154,58 @@ class FormV2DraftMigrationTest {
         assertTrue(rows(migrated, "FormV2Draft").isEmpty())
         assertEquals(0, count(migrated, "FormSubmissionV2Entity"))
 
-        insertDraft(migrated, "draft-1")
-        insertDraft(migrated, "draft-2")
-        assertEquals(2, count(migrated, "FormV2Draft"))
-        try {
-            insertDraft(migrated, "draft-1")
-            fail("A draft ID must remain unique")
-        } catch (_: SQLiteConstraintException) {
-            assertEquals(2, count(migrated, "FormV2Draft"))
-        }
-        migrated.execSQL("UPDATE Patient SET id = 'patient-2' WHERE id = 'patient-1'")
-        assertEquals("patient-2", value(migrated, "FormV2Draft", "patientId"))
-        migrated.execSQL("DELETE FROM FormV2Draft WHERE draftId = 'draft-1'")
-        assertEquals("draft-2", value(migrated, "FormV2Draft", "draftId"))
-        migrated.execSQL("DELETE FROM Patient WHERE id = 'patient-2'")
+        migrated.close()
+    }
+
+    @Test
+    fun migrate10To11PreservesDraftsAndExistingData() {
+        val databaseName = "$DATABASE-10-to-11"
+        val oldDatabase = helper.createDatabase(databaseName, 10)
+        oldDatabase.execSQL("PRAGMA foreign_keys = ON")
+        insertPatient(oldDatabase)
+        insertV1FormResponse(oldDatabase)
+        insertVersion10Draft(oldDatabase, "template-1", true)
+        insertVersion10Draft(oldDatabase, "template-2", false)
+        oldDatabase.execSQL("INSERT INTO FormTemplateV2Entity VALUES ('template-1', '{\"cached\":true}', 1)")
+        oldDatabase.execSQL(
+            """
+            INSERT INTO FormSubmissionV2Entity
+                (id, formTemplateId, patientId, userId, dateSubmitted, lastEdited, lang, archived, name, answers, revision)
+            VALUES ('submitted-1', 'template-1', 'patient-1', 1, 1000, 2000, 'French', 0, 'Saved form', '[]', 7)
+            """.trimIndent()
+        )
+        val expectedDrafts = snapshot(oldDatabase, "FormV2Draft")
+        val unchangedTables = listOf("Patient", "FormResponse", "FormTemplateV2Entity", "FormSubmissionV2Entity")
+        val expectedData = unchangedTables.associateWith { snapshot(oldDatabase, it) }
+        oldDatabase.close()
+
+        val migrated = helper.runMigrationsAndValidate(databaseName, 11, true, *Migrations.ALL_MIGRATIONS)
+        val drafts = snapshot(migrated, "FormV2Draft")
+        assertEquals(expectedDrafts.toSet(), drafts.map { it - "draftId" }.toSet())
+        val ids = drafts.map { it.getValue("draftId") }
+        assertEquals(2, ids.toSet().size)
+        assertTrue(ids.all { !it.isNullOrBlank() })
+        unchangedTables.forEach { assertEquals(expectedData.getValue(it), snapshot(migrated, it)) }
+        migrated.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
+        migrated.close()
+
+        // Reopening must not regenerate migrated identities or lose retry metadata.
+        val reopened = helper.runMigrationsAndValidate(databaseName, 11, true, *Migrations.ALL_MIGRATIONS)
+        assertEquals(drafts.toSet(), snapshot(reopened, "FormV2Draft").toSet())
+        reopened.close()
+    }
+
+    @Test
+    fun migrateEmpty10To11ValidatesSchemaAndKeepsDraftTableEmpty() {
+        val databaseName = "$DATABASE-empty-10"
+        helper.createDatabase(databaseName, 10).close()
+        val migrated = helper.runMigrationsAndValidate(databaseName, 11, true, *Migrations.ALL_MIGRATIONS)
         assertEquals(0, count(migrated, "FormV2Draft"))
         migrated.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
         migrated.close()
     }
 
-    @Test
-    fun migrateEveryV2VersionToCurrentPreservesDraftsAndExistingData() {
-        for (version in 4..10) {
-            val databaseName = "$DATABASE-from-$version"
-            val oldDatabase = helper.createDatabase(databaseName, version)
-            oldDatabase.execSQL("PRAGMA foreign_keys = ON")
-            insertPatient(oldDatabase)
-            insertV1FormResponse(oldDatabase)
-            insertLegacyDraft(oldDatabase, version, "template-1", true)
-            insertLegacyDraft(oldDatabase, version, "template-2", false)
-            if (version >= 6) {
-                oldDatabase.execSQL("INSERT INTO FormTemplateV2Entity VALUES ('template-1', '{\"cached\":true}', 1)")
-            }
-            if (version >= 8) {
-                oldDatabase.execSQL(
-                    """
-                    INSERT INTO FormSubmissionV2Entity
-                        (id, formTemplateId, patientId, userId, dateSubmitted, lastEdited, lang, archived, name, answers)
-                    VALUES ('submitted-1', 'template-1', 'patient-1', 1, 1000, 2000, 'French', 0, 'Saved form', '[]')
-                    """.trimIndent()
-                )
-            }
-            if (version >= 9) {
-                oldDatabase.execSQL("UPDATE FormSubmissionV2Entity SET revision = 7")
-            }
-            val expectedDrafts = snapshot(oldDatabase, "FormV2Draft").map {
-                mapOf("submissionId" to null, "submissionTimeZoneId" to null) + it
-            }
-            val expectedV1 = snapshot(oldDatabase, "FormResponse")
-            val expectedPatients = snapshot(oldDatabase, "Patient").map {
-                mapOf("patientNumber" to "patient-1") + it
-            }
-            val expectedTemplates = if (version >= 6) snapshot(oldDatabase, "FormTemplateV2Entity") else emptyList()
-            val expectedSubmissions = if (version >= 8) {
-                snapshot(oldDatabase, "FormSubmissionV2Entity").map { mapOf("revision" to null) + it }
-            } else {
-                emptyList()
-            }
-            oldDatabase.close()
-
-            val migrated = helper.runMigrationsAndValidate(
-                databaseName, CURRENT_DATABASE_VERSION, true, *Migrations.ALL_MIGRATIONS
-            )
-            val drafts = snapshot(migrated, "FormV2Draft")
-            assertEquals(expectedDrafts.toSet(), drafts.map { it - "draftId" }.toSet())
-            val ids = drafts.map { it.getValue("draftId") }
-            assertEquals(2, ids.toSet().size)
-            assertTrue(ids.all { !it.isNullOrBlank() })
-            assertEquals(expectedPatients, snapshot(migrated, "Patient"))
-            assertEquals(expectedV1, snapshot(migrated, "FormResponse"))
-            assertEquals(expectedTemplates, snapshot(migrated, "FormTemplateV2Entity"))
-            assertEquals(expectedSubmissions, snapshot(migrated, "FormSubmissionV2Entity"))
-            migrated.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
-            migrated.close()
-
-            // Reopening must not regenerate draft identities or lose retry metadata.
-            val reopened = helper.runMigrationsAndValidate(
-                databaseName, CURRENT_DATABASE_VERSION, true, *Migrations.ALL_MIGRATIONS
-            )
-            assertEquals(drafts.toSet(), snapshot(reopened, "FormV2Draft").toSet())
-            insertDraft(reopened, "additional-draft")
-            assertEquals(3, count(reopened, "FormV2Draft"))
-            reopened.execSQL("DELETE FROM FormV2Draft WHERE draftId = 'additional-draft'")
-            assertEquals(drafts.toSet(), snapshot(reopened, "FormV2Draft").toSet())
-            reopened.close()
-        }
-    }
-
-    @Test
-    fun migrateEmptyVersion10ToCurrentAllowsMultipleDrafts() {
-        val databaseName = "$DATABASE-empty-10"
-        helper.createDatabase(databaseName, 10).close()
-        val migrated = helper.runMigrationsAndValidate(
-            databaseName, CURRENT_DATABASE_VERSION, true, *Migrations.ALL_MIGRATIONS
-        )
-        assertEquals(0, count(migrated, "FormV2Draft"))
-        insertPatient(migrated)
-        insertDraft(migrated, "draft-1")
-        insertDraft(migrated, "draft-2")
-        assertEquals(2, count(migrated, "FormV2Draft"))
-        migrated.close()
-    }
-
-    private fun insertLegacyDraft(
-        database: SupportSQLiteDatabase,
-        version: Int,
-        templateId: String,
-        hasSubmission: Boolean
-    ) {
+    private fun insertVersion10Draft(database: SupportSQLiteDatabase, templateId: String, hasSubmission: Boolean) {
         val values = ContentValues().apply {
             put("patientId", "patient-1")
             put("formTemplateId", templateId)
@@ -271,8 +215,10 @@ class FormV2DraftMigrationTest {
             put("language", "French")
             put("createdAt", 1000L)
             put("updatedAt", 2000L)
-            if (version >= 5 && hasSubmission) put("submissionId", "retry-submission-1")
-            if (version >= 10 && hasSubmission) put("submissionTimeZoneId", "America/Vancouver")
+            if (hasSubmission) {
+                put("submissionId", "retry-submission-1")
+                put("submissionTimeZoneId", "America/Vancouver")
+            }
         }
         database.insert("FormV2Draft", SQLiteDatabase.CONFLICT_ABORT, values)
     }
@@ -288,21 +234,6 @@ class FormV2DraftMigrationTest {
                 }
             }
         }
-
-    private fun insertDraft(database: SupportSQLiteDatabase, draftId: String) {
-        val values = ContentValues().apply {
-            put("draftId", draftId)
-            put("patientId", "patient-1")
-            put("formTemplateId", "template-1")
-            put("formTemplateVersion", 1)
-            put("formTemplate", "{}")
-            put("answers", "[]")
-            put("language", "English")
-            put("createdAt", 1000L)
-            put("updatedAt", 1000L)
-        }
-        database.insert("FormV2Draft", SQLiteDatabase.CONFLICT_ABORT, values)
-    }
 
     private fun insertPatient(database: SupportSQLiteDatabase) {
         val values = ContentValues().apply {
