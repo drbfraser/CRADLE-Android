@@ -18,6 +18,8 @@ import com.cradleplatform.neptune.model.Referral
 import com.cradleplatform.neptune.model.WorkflowRow
 import com.cradleplatform.neptune.model.WorkflowTemplate
 import com.cradleplatform.neptune.model.toWorkflowRow
+import com.cradleplatform.neptune.manager.FormSubmissionV2Manager
+import com.cradleplatform.neptune.model.FormSubmissionV2
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -29,6 +31,7 @@ class PatientProfileViewModel @Inject constructor(
     private val referralManager: ReferralManager,
     private val assessmentManager: AssessmentManager,
     private val formResponseManager: FormResponseManager,
+    private val formSubmissionV2Manager: FormSubmissionV2Manager,
     private val workflowManager: WorkflowManager
 ) : ViewModel() {
 
@@ -56,6 +59,8 @@ class PatientProfileViewModel @Inject constructor(
     private val _submittedForms = MutableLiveData<List<FormResponse>>()
     val submittedForms: LiveData<List<FormResponse>> = _submittedForms
 
+    private val _submittedFormsV2 = MutableLiveData<List<FormSubmissionV2>>()
+    val submittedFormsV2: LiveData<List<FormSubmissionV2>> = _submittedFormsV2
     private val _workflows = MutableLiveData<List<WorkflowRow>>()
     val workflows: LiveData<List<WorkflowRow>> = _workflows
 
@@ -102,6 +107,16 @@ class PatientProfileViewModel @Inject constructor(
         // Load referrals
         val referrals = referralManager.getReferralByPatientId(patientId)
         _referrals.postValue(referrals ?: emptyList())
+
+        // Load V2 submitted forms
+        val v2Forms = formSubmissionV2Manager.getCachedSubmissions(patientId)
+        _submittedFormsV2.postValue(v2Forms)
+
+        // Trigger background sync to fetch any new V2 forms from the server
+        viewModelScope.launch {
+            formSubmissionV2Manager.syncPatientSubmissions(patientId)
+            _submittedFormsV2.postValue(formSubmissionV2Manager.getCachedSubmissions(patientId))
+        }
 
         // Load assessments
         val assessments = assessmentManager.getAssessmentByPatientId(patientId)
