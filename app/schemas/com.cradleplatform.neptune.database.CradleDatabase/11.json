@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 11,
-    "identityHash": "b4c0dfef282ecb8b9a22c3f986bcbf6c",
+    "identityHash": "a221e11b0f6d1677c9974f5e73b03b9e",
     "entities": [
       {
         "tableName": "Reading",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `patientId` TEXT NOT NULL, `dateTaken` INTEGER NOT NULL, `bloodPressure` TEXT NOT NULL, `urineTest` TEXT, `symptoms` TEXT NOT NULL, `referral` TEXT, `followUp` TEXT, `dateRetestNeeded` INTEGER, `isFlaggedForFollowUp` INTEGER NOT NULL, `previousReadingIds` TEXT NOT NULL, `isUploadedToServer` INTEGER NOT NULL, `lastEdited` INTEGER NOT NULL, `userId` INTEGER, `lastServerUpdate` INTEGER, PRIMARY KEY(`id`), FOREIGN KEY(`patientId`) REFERENCES `Patient`(`id`) ON UPDATE CASCADE ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `patientId` TEXT NOT NULL, `dateTaken` INTEGER NOT NULL, `bloodPressure` TEXT NOT NULL, `urineTest` TEXT, `symptoms` TEXT NOT NULL, `referral` TEXT, `followUp` TEXT, `dateRetestNeeded` INTEGER, `isFlaggedForFollowUp` INTEGER NOT NULL, `previousReadingIds` TEXT NOT NULL, `isUploadedToServer` INTEGER NOT NULL, `lastEdited` INTEGER NOT NULL, `userId` INTEGER, PRIMARY KEY(`id`), FOREIGN KEY(`patientId`) REFERENCES `Patient`(`id`) ON UPDATE CASCADE ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -89,12 +89,6 @@
           {
             "fieldPath": "userId",
             "columnName": "userId",
-            "affinity": "INTEGER",
-            "notNull": false
-          },
-          {
-            "fieldPath": "lastServerUpdate",
-            "columnName": "lastServerUpdate",
             "affinity": "INTEGER",
             "notNull": false
           }
@@ -882,8 +876,14 @@
       },
       {
         "tableName": "FormV2Draft",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`patientId` TEXT NOT NULL, `formTemplateId` TEXT NOT NULL, `formTemplateVersion` INTEGER NOT NULL, `formTemplate` TEXT NOT NULL, `answers` TEXT NOT NULL, `language` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `submissionId` TEXT, `submissionTimeZoneId` TEXT, PRIMARY KEY(`patientId`, `formTemplateId`), FOREIGN KEY(`patientId`) REFERENCES `Patient`(`id`) ON UPDATE CASCADE ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`draftId` TEXT NOT NULL, `patientId` TEXT NOT NULL, `formTemplateId` TEXT NOT NULL, `formTemplateVersion` INTEGER NOT NULL, `formTemplate` TEXT NOT NULL, `answers` TEXT NOT NULL, `language` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `submissionId` TEXT, `submissionTimeZoneId` TEXT, PRIMARY KEY(`draftId`), FOREIGN KEY(`patientId`) REFERENCES `Patient`(`id`) ON UPDATE CASCADE ON DELETE CASCADE )",
         "fields": [
+          {
+            "fieldPath": "draftId",
+            "columnName": "draftId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
           {
             "fieldPath": "patientId",
             "columnName": "patientId",
@@ -948,11 +948,21 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "patientId",
-            "formTemplateId"
+            "draftId"
           ]
         },
-        "indices": [],
+        "indices": [
+          {
+            "name": "index_FormV2Draft_patientId_updatedAt",
+            "unique": false,
+            "columnNames": [
+              "patientId",
+              "updatedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_FormV2Draft_patientId_updatedAt` ON `${TABLE_NAME}` (`patientId`, `updatedAt`)"
+          }
+        ],
         "foreignKeys": [
           {
             "table": "Patient",
@@ -1159,7 +1169,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b4c0dfef282ecb8b9a22c3f986bcbf6c')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a221e11b0f6d1677c9974f5e73b03b9e')"
     ]
   }
 }

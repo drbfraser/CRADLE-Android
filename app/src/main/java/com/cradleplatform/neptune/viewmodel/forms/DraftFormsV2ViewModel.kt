@@ -72,7 +72,7 @@ class DraftFormsV2ViewModel @Inject constructor(
     }
 
     suspend fun deleteDraft(draft: FormV2Draft): Boolean = try {
-        formV2DraftDao.deleteDraft(draft.patientId, draft.formTemplateId)
+        formV2DraftDao.deleteDraft(draft.patientId, draft.draftId)
         true
     } catch (exception: CancellationException) {
         throw exception

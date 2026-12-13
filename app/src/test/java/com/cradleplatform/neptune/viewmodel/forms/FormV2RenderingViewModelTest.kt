@@ -82,9 +82,9 @@ internal class FormV2RenderingViewModelTest {
         coEvery { restApi.getFormTemplateLanguagesV2("template-1") } returns NetworkResult.Success(
             FormTemplateLanguagesV2Response(listOf("English", "French", "swahili")), 200
         )
-        coEvery { draftDao.getDraft("patient-1", "template-1") } returns null
+        coEvery { draftDao.getDraft("patient-1", "draft-1") } returns null
         coEvery { draftDao.upsert(any()) } returns Unit
-        coEvery { draftDao.deleteDraft("patient-1", "template-1") } returns 1
+        coEvery { draftDao.deleteDraft("patient-1", "draft-1") } returns 1
         coEvery { restApi.getFormSubmissionV2(any()) } returns NetworkResult.Failure(ByteArray(0), 404)
     }
 
@@ -187,30 +187,61 @@ internal class FormV2RenderingViewModelTest {
     }
 
     @Test
-    fun `editing validates then replaces answers using the loaded revision`() = runTest(testDispatcher) {
+    fun `editing over HTTP or SMS uses the loaded revision without changing same-template drafts`() = runTest(testDispatcher) {
+        val stored = storeDrafts()
+        val firstDraft = FormV2Draft(
+            draftId = "draft-a",
+            patientId = "patient-1",
+            formTemplateId = "template-1",
+            formTemplateVersion = 1,
+            formTemplate = template(),
+            answers = listOf(FormAnswerV2(questionId = "q1", answer = AnswerV2.createTextAnswer("Draft A"))),
+            language = "French",
+            createdAt = 1,
+            updatedAt = 2,
+            submissionId = "pending-submission-a",
+            submissionTimeZoneId = "America/Vancouver"
+        )
+        val secondDraft = firstDraft.copy(
+            draftId = "draft-b",
+            answers = listOf(FormAnswerV2(questionId = "q1", answer = AnswerV2.createTextAnswer("Draft B"))),
+            submissionId = null,
+            submissionTimeZoneId = null
+        )
+        stored[firstDraft.draftId] = firstDraft
+        stored[secondDraft.draftId] = secondDraft
+        val originalDrafts = stored.toMap()
         val existing = editableSubmission()
         coEvery { restApi.getFormSubmissionV2("submission-1") } returns NetworkResult.Success(existing, 200)
-        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns NetworkResult.Success(
-            submission().copy(revision = 4), 200
-        )
-        val viewModel = createViewModel(editingSubmissionId = "submission-1")
-        runCurrent()
-        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
 
-        viewModel.submitForm()
-        runCurrent()
+        for (protocol in listOf(Protocol.HTTP, Protocol.SMS)) {
+            coEvery { restApi.putFormSubmissionV2(any(), any(), protocol) } returns NetworkResult.Success(
+                submission().copy(revision = 4), 200
+            )
+            val viewModel = createViewModel(editingSubmissionId = "submission-1")
+            runCurrent()
+            viewModel.updateAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+            assertEquals(null, viewModel.saveDraft())
+            assertEquals(null, viewModel.deleteDraft())
 
-        assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
-        coVerify {
-            restApi.putFormSubmissionV2("submission-1", match {
-                it.expectedRevision == 3L && it.answers.single().answer.textAnswer == "Changed"
-            })
+            viewModel.submitForm(protocol)
+            runCurrent()
+
+            assertEquals(FormV2SubmissionState.Submitted, viewModel.submissionState.value)
+            assertEquals(null, viewModel.saveDraft())
+            assertEquals(originalDrafts, stored)
+            coVerify(exactly = 1) {
+                restApi.putFormSubmissionV2("submission-1", match {
+                    it.expectedRevision == 3L && it.answers.single().answer.textAnswer == "Changed"
+                }, protocol)
+            }
         }
-        coVerify {
+        coVerify(exactly = 2) {
             submissionManager.cacheSubmittedForm(submission().copy(revision = 4), match {
                 it.id == "submission-1" && it.answers.single().answer.textAnswer == "Changed"
             }, any())
         }
+        coVerify(exactly = 0) { draftDao.getDraft(any(), any()) }
         coVerify(exactly = 0) { draftDao.upsert(any()) }
         coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
     }
@@ -637,7 +668,7 @@ internal class FormV2RenderingViewModelTest {
     @Test
     fun `only a saved draft can be deleted and deletion prevents later saves`() = runTest(testDispatcher) {
         val deleted = CompletableDeferred<Unit>()
-        coEvery { draftDao.deleteDraft("patient-1", "template-1") } coAnswers {
+        coEvery { draftDao.deleteDraft("patient-1", "draft-1") } coAnswers {
             deleted.await()
             1
         }
@@ -665,7 +696,7 @@ internal class FormV2RenderingViewModelTest {
         assertFalse(viewModel.canSaveDraft)
         assertEquals(null, viewModel.saveDraft())
         coVerify(exactly = 1) { draftDao.upsert(any()) }
-        coVerify(exactly = 1) { draftDao.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 1) { draftDao.deleteDraft("patient-1", "draft-1") }
     }
 
     @Test
@@ -687,7 +718,7 @@ internal class FormV2RenderingViewModelTest {
         coEvery { draftDao.deleteDraft(any(), any()) } returns 1
         viewModel.deleteDraft()?.join()
         assertEquals(FormV2DraftDeleteState.Deleted, viewModel.draftDeleteState.value)
-        coVerify(exactly = 2) { draftDao.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 2) { draftDao.deleteDraft("patient-1", "draft-1") }
     }
 
     @Test
@@ -740,7 +771,7 @@ internal class FormV2RenderingViewModelTest {
     @Test
     fun `saving is unavailable before restoration finishes or without a patient`() = runTest(testDispatcher) {
         val restorationCompleted = CompletableDeferred<FormV2Draft?>()
-        coEvery { draftDao.getDraft("patient-1", "template-1") } coAnswers { restorationCompleted.await() }
+        coEvery { draftDao.getDraft("patient-1", "draft-1") } coAnswers { restorationCompleted.await() }
         val viewModel = createViewModel()
         runCurrent()
         assertFalse(viewModel.canSaveDraft)
@@ -782,7 +813,7 @@ internal class FormV2RenderingViewModelTest {
                     it.answers.single().answer.textAnswer == "Headache"
             })
         }
-        coVerify { draftDao.deleteDraft("patient-1", "template-1") }
+        coVerify { draftDao.deleteDraft("patient-1", "draft-1") }
 
         coVerify { submissionManager.cacheSubmittedForm(submission(), match {
             it.answers.single().answer.textAnswer == "Headache"
@@ -899,6 +930,7 @@ internal class FormV2RenderingViewModelTest {
     @Test
     fun `restored draft language is preserved when no language is selected`() = runTest(testDispatcher) {
         val draft = FormV2Draft(
+            draftId = "draft-1",
             patientId = "patient-1",
             formTemplateId = "template-1",
             formTemplateVersion = 1,
@@ -909,7 +941,7 @@ internal class FormV2RenderingViewModelTest {
             updatedAt = 1,
             submissionId = "saved-submission-id"
         )
-        coEvery { draftDao.getDraft("patient-1", "template-1") } returns draft
+        coEvery { draftDao.getDraft("patient-1", "draft-1") } returns draft
         coEvery { restApi.postFormSubmissionV2(any()) } returns NetworkResult.Failure(ByteArray(0), 500)
         val viewModel = createViewModel()
         runCurrent()
@@ -936,6 +968,7 @@ internal class FormV2RenderingViewModelTest {
             )
             val savedTemplate = template()
             val draft = FormV2Draft(
+                draftId = "draft-1",
                 patientId = "patient-1",
                 formTemplateId = "template-1",
                 formTemplateVersion = savedTemplate.version,
@@ -946,7 +979,7 @@ internal class FormV2RenderingViewModelTest {
                 updatedAt = 1,
                 submissionId = "saved-submission-id"
             )
-            coEvery { draftDao.getDraft("patient-1", "template-1") } returns draft
+            coEvery { draftDao.getDraft("patient-1", "draft-1") } returns draft
             coEvery { restApi.getFormTemplateV2("template-1") } returns
                 NetworkResult.Success(template().copy(version = savedTemplate.version + 1), 200)
 
@@ -968,7 +1001,8 @@ internal class FormV2RenderingViewModelTest {
     fun `reopened draft shows the newer template notice only when its form has a newer cached version`() =
         runTest(testDispatcher) {
             val draftTemplate = template()
-            coEvery { draftDao.getDraft("patient-1", "template-1") } returns FormV2Draft(
+            coEvery { draftDao.getDraft("patient-1", "draft-1") } returns FormV2Draft(
+                draftId = "draft-1",
                 patientId = "patient-1",
                 formTemplateId = "template-1",
                 formTemplateVersion = draftTemplate.version,
@@ -1020,6 +1054,7 @@ internal class FormV2RenderingViewModelTest {
                 FormAnswerV2(questionId = "q1", answer = AnswerV2.createTextAnswer("Headache"))
             )
             val draft = FormV2Draft(
+                draftId = "draft-1",
                 patientId = "patient-1",
                 formTemplateId = "template-1",
                 formTemplateVersion = 1,
@@ -1030,7 +1065,7 @@ internal class FormV2RenderingViewModelTest {
                 updatedAt = 1,
                 submissionId = "saved-submission-id"
             )
-            coEvery { draftDao.getDraft("patient-1", "template-1") } returns draft
+            coEvery { draftDao.getDraft("patient-1", "draft-1") } returns draft
             coEvery { restApi.postFormSubmissionV2(any()) } returns NetworkResult.Failure(ByteArray(0), 500)
 
             for (selection in listOf("English", "swahili")) {
@@ -1280,7 +1315,7 @@ internal class FormV2RenderingViewModelTest {
     fun `offline draft can be reopened and submitted with its saved answers language and ID`() = runTest(testDispatcher) {
         var savedDraft: FormV2Draft? = null
         coEvery { draftDao.upsert(any()) } coAnswers { savedDraft = firstArg() }
-        coEvery { draftDao.getDraft("patient-1", "template-1") } coAnswers { savedDraft }
+        coEvery { draftDao.getDraft("patient-1", "draft-1") } coAnswers { savedDraft }
         coEvery { restApi.postFormSubmissionV2(any()) } throws IOException("Offline")
         val viewModel = createViewModel(language = "French")
         runCurrent()
@@ -1321,7 +1356,7 @@ internal class FormV2RenderingViewModelTest {
         runCurrent()
         assertEquals(FormV2SubmissionState.Submitted, reopenedViewModel.submissionState.value)
         assertFalse(reopenedViewModel.canSaveDraft)
-        coVerify(exactly = 1) { draftDao.deleteDraft(draft.patientId, draft.formTemplateId) }
+        coVerify(exactly = 1) { draftDao.deleteDraft(draft.patientId, draft.draftId) }
     }
 
     @Test
@@ -1413,17 +1448,144 @@ internal class FormV2RenderingViewModelTest {
         coVerify(exactly = 1) { restApi.postFormSubmissionV2(any()) }
     }
 
+    @Test
+    fun `separate drafts keep their own submission context through HTTP and SMS retries`() = runTest(testDispatcher) {
+        for (protocol in listOf(Protocol.HTTP, Protocol.SMS)) {
+            val stored = storeDrafts()
+            val requests = mutableListOf<CreateFormSubmissionRequestV2>()
+            coEvery { restApi.getFormSubmissionV2(any(), any()) } returns NetworkResult.Failure(ByteArray(0), 404)
+            coEvery { restApi.postFormSubmissionV2(any(), protocol) } coAnswers {
+                val request = firstArg<CreateFormSubmissionRequestV2>()
+                requests.add(request)
+                if (requests.size == 1) NetworkResult.Failure(ByteArray(0), 503) else {
+                    NetworkResult.Success(submission().copy(id = requireNotNull(request.id)), 201)
+                }
+            }
+            val first = createViewModel(savedState = newFormState())
+            val second = createViewModel(savedState = newFormState("French"))
+            runCurrent()
+            assertEquals(emptyList<FormAnswerV2>(), second.answerState.toFormAnswers())
+            first.answerState.setAnswer("q1", AnswerV2.createTextAnswer("First visit"))
+            first.saveDraft()?.join()
+            second.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Second visit"))
+            second.saveDraft()?.join()
+            assertEquals(2, stored.size)
+            val otherDraft = stored.values.single { it.language == "French" }
+
+            first.submitForm(protocol)
+            runCurrent()
+            val pending = stored.values.single { it.language == "English" }
+            assertEquals(requests.single().id, pending.submissionId)
+            assertEquals(otherDraft, stored[otherDraft.draftId])
+            first.submitForm(protocol)
+            runCurrent()
+
+            assertEquals(FormV2SubmissionState.Submitted, first.submissionState.value)
+            assertEquals(2, requests.size)
+            assertEquals(requests[0].id, requests[1].id)
+            first.saveDraft()?.join()
+            assertEquals(listOf(otherDraft), stored.values.toList())
+        }
+    }
+
+    @Test
+    fun `recreation reuses a draft and explicit reopening deletes only the chosen draft`() = runTest(testDispatcher) {
+        val stored = storeDrafts()
+        val firstState = newFormState()
+        val first = createViewModel(savedState = firstState)
+        runCurrent()
+        first.answerState.setAnswer("q1", AnswerV2.createTextAnswer("First visit"))
+        first.saveDraft()?.join()
+        val original = stored.values.single()
+        val second = createViewModel(savedState = newFormState("French"))
+        runCurrent()
+        assertFalse(second.hasSavedDraft)
+        assertEquals(null, second.answerState.getAnswer("q1"))
+        second.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Second visit"))
+        second.saveDraft()?.join()
+        val other = stored.values.single { it.draftId != original.draftId }
+
+        val restoredState = SavedStateHandle(firstState.keys().associateWith { firstState.get<Any?>(it) })
+        val recreated = createViewModel(savedState = restoredState)
+        val reopened = createViewModel(savedState = newFormState().apply {
+            set(FormV2RenderingActivity.EXTRA_DRAFT_ID, other.draftId)
+        })
+        runCurrent()
+        assertEquals("First visit", recreated.answerState.getAnswer("q1")?.textAnswer)
+        assertEquals("Second visit", reopened.answerState.getAnswer("q1")?.textAnswer)
+        assertEquals("French", reopened.language)
+        recreated.saveDraft()?.join()
+        assertEquals(original.createdAt, stored[original.draftId]?.createdAt)
+        assertEquals(2, stored.size)
+        reopened.deleteDraft()?.join()
+        assertEquals(setOf(original.draftId), stored.keys)
+    }
+
+    @Test
+    fun `missing or mismatched resume targets cannot become new drafts`() = runTest(testDispatcher) {
+        val stored = storeDrafts()
+        val draft = FormV2Draft(
+            draftId = "wrong-template", patientId = "patient-1", formTemplateId = "other",
+            formTemplateVersion = 1, formTemplate = template().copy(id = "other"),
+            answers = emptyList(), createdAt = 0, updatedAt = 0
+        )
+        stored[draft.draftId] = draft
+        stored["other-patient"] = draft.copy(draftId = "other-patient", patientId = "patient-2")
+        for (id in listOf("missing", "wrong-template", "other-patient")) {
+            val model = createViewModel(savedState = newFormState().apply {
+                set(FormV2RenderingActivity.EXTRA_DRAFT_ID, id)
+            })
+            runCurrent()
+            assertTrue(model.state.value is FormV2RenderingState.Error)
+            assertFalse(model.canSaveDraft)
+            assertFalse(model.canSubmit)
+            model.saveDraft()
+            model.submitForm()
+        }
+        coVerify(exactly = 0) { restApi.getFormTemplateV2(any()) }
+        coVerify(exactly = 0) { draftDao.upsert(any()) }
+        coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+        coVerify(exactly = 0) { restApi.postFormSubmissionV2(any(), any()) }
+    }
+
+    private fun newFormState(language: String? = null) = SavedStateHandle(mapOf(
+        FormTemplateDetailV2ViewModel.EXTRA_TEMPLATE_ID to "template-1",
+        FormTemplateListV2Activity.EXTRA_PATIENT_ID to "patient-1",
+        FormV2RenderingActivity.EXTRA_LANGUAGE to language
+    ))
+
+    private fun storeDrafts(): MutableMap<String, FormV2Draft> {
+        val stored = mutableMapOf<String, FormV2Draft>()
+        coEvery { draftDao.getDraft(any(), any()) } coAnswers {
+            stored[secondArg<String>()]?.takeIf { it.patientId == firstArg<String>() }
+        }
+        coEvery { draftDao.upsert(any()) } answers {
+            val draft = firstArg<FormV2Draft>()
+            stored[draft.draftId] = draft
+        }
+        coEvery { draftDao.deleteDraft(any(), any()) } coAnswers {
+            val id = secondArg<String>()
+            if (stored[id]?.patientId == firstArg<String>()) {
+                stored.remove(id)
+                1
+            } else 0
+        }
+        return stored
+    }
+
     private fun createViewModel(
         patientId: String? = "patient-1",
         language: String? = null,
         editingSubmissionId: String? = null,
-        submissionApi: RestApi = restApi
+        submissionApi: RestApi = restApi,
+        savedState: SavedStateHandle? = null
     ) = FormV2RenderingViewModel(
         submissionApi,
         draftDao,
         FormTemplateV2Manager(restApi, templateDao),
         submissionManager,
-        SavedStateHandle(mapOf(
+        savedState ?: SavedStateHandle(mapOf(
+            "form_v2_active_draft_id" to "draft-1",
             FormTemplateDetailV2ViewModel.EXTRA_TEMPLATE_ID to "template-1",
             FormTemplateListV2Activity.EXTRA_PATIENT_ID to patientId,
             FormV2RenderingActivity.EXTRA_LANGUAGE to language,
@@ -1475,7 +1637,7 @@ internal class FormV2RenderingViewModelTest {
         coVerify(exactly = 1) {
             restApi.postFormSubmissionV2(match { it.lang == "French" && !it.id.isNullOrBlank() }, Protocol.SMS)
         }
-        coVerify(exactly = 1) { draftDao.deleteDraft("patient-1", "template-1") }
+        coVerify(exactly = 1) { draftDao.deleteDraft("patient-1", "draft-1") }
     }
 
     @Test

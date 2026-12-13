@@ -19,14 +19,14 @@ class ReadingLastServerUpdateMigrationTest {
     )
 
     @Test
-    fun migrate10To11CopiesLastEditedForUploadedReadingsOnly() {
-        val oldDatabase = helper.createDatabase(DATABASE, 10)
+    fun migrate11To12CopiesLastEditedForUploadedReadingsOnly() {
+        val oldDatabase = helper.createDatabase(DATABASE, 11)
         insertPatient(oldDatabase)
         insertReading(oldDatabase, id = "uploaded", isUploaded = true, lastEdited = 1000L)
         insertReading(oldDatabase, id = "not-uploaded", isUploaded = false, lastEdited = 2000L)
         oldDatabase.close()
 
-        val migrated = helper.runMigrationsAndValidate(DATABASE, 11, true, *Migrations.ALL_MIGRATIONS)
+        val migrated = helper.runMigrationsAndValidate(DATABASE, 12, true, *Migrations.ALL_MIGRATIONS)
 
         assertEquals(1000L, lastServerUpdateOf(migrated, "uploaded"))
         assertEquals(null, lastServerUpdateOf(migrated, "not-uploaded"))

@@ -11,6 +11,7 @@ import com.cradleplatform.neptune.model.FormTemplateV2
 import com.cradleplatform.neptune.model.FormTemplateV2Entity
 import com.cradleplatform.neptune.model.FormV2Draft
 import com.cradleplatform.neptune.model.Patient
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -54,12 +55,12 @@ class FormV2DraftDaoTests {
             updatedAt = 3000L
         )
         dao.upsert(revised)
-        assertEquals(revised.copy(createdAt = original.createdAt), dao.getDraft("patient-1", "template-1"))
+        assertEquals(revised.copy(createdAt = original.createdAt), dao.getDraft("patient-1", "patient-1-template-1"))
         assertEquals(1, countDrafts())
         assertNotNull(database.patientDao().getPatientById("patient-1"))
 
         dao.upsert(revised.copy(answers = emptyList(), updatedAt = 4000L))
-        assertEquals(emptyList<FormAnswerV2>(), dao.getDraft("patient-1", "template-1")!!.answers)
+        assertEquals(emptyList<FormAnswerV2>(), dao.getDraft("patient-1", "patient-1-template-1")!!.answers)
     }
 
     @Test
@@ -69,27 +70,86 @@ class FormV2DraftDaoTests {
 
         dao.upsert(draft().copy(updatedAt = 2000L))
 
-        assertEquals("submission-1", dao.getDraft("patient-1", "template-1")!!.submissionId)
-        assertEquals("America/Vancouver", dao.getDraft("patient-1", "template-1")!!.submissionTimeZoneId)
+        assertEquals("submission-1", dao.getDraft("patient-1", "patient-1-template-1")!!.submissionId)
+        assertEquals("America/Vancouver", dao.getDraft("patient-1", "patient-1-template-1")!!.submissionTimeZoneId)
         dao.upsert(draft().copy(submissionId = "submission-1", submissionTimeZoneId = "Asia/Tokyo"))
-        assertEquals("America/Vancouver", dao.getDraft("patient-1", "template-1")!!.submissionTimeZoneId)
+        assertEquals("America/Vancouver", dao.getDraft("patient-1", "patient-1-template-1")!!.submissionTimeZoneId)
         database.close()
         database = openDatabase()
-        assertEquals("America/Vancouver", database.formV2DraftDao().getDraft("patient-1", "template-1")!!.submissionTimeZoneId)
+        assertEquals("America/Vancouver", database.formV2DraftDao().getDraft("patient-1", "patient-1-template-1")!!.submissionTimeZoneId)
     }
 
     @Test
-    fun compositeKeySeparatesPatientsAndTemplatesAndDeleteUsesBothKeys() = runBlocking {
+    fun draftIdSeparatesPatientsAndTemplatesAndDeleteChecksPatient() = runBlocking {
         val dao = database.formV2DraftDao()
         dao.upsert(draft())
         dao.upsert(draft(patientId = "patient-2"))
         dao.upsert(draft(templateId = "template-2"))
-        assertEquals(3, countDrafts())
-        assertEquals(1, dao.deleteDraft("patient-1", "template-1"))
-        assertNull(dao.getDraft("patient-1", "template-1"))
-        assertNotNull(dao.getDraft("patient-2", "template-1"))
-        assertNotNull(dao.getDraft("patient-1", "template-2"))
-        assertEquals(0, dao.deleteDraft("patient-1", "template-1"))
+        val second = draft(draftId = "second-draft").copy(language = "French", updatedAt = 2000L)
+        dao.upsert(second)
+        assertEquals(4, countDrafts())
+        assertEquals("second-draft", dao.observeDraftsByPatientId("patient-1").first().first().draftId)
+        assertNull(dao.getDraft("patient-2", "second-draft"))
+        assertEquals(0, dao.deleteDraft("patient-2", "second-draft"))
+        assertEquals(1, dao.deleteDraft("patient-1", "patient-1-template-1"))
+        assertNull(dao.getDraft("patient-1", "patient-1-template-1"))
+        assertEquals(second, dao.getDraft("patient-1", "second-draft"))
+        assertNotNull(dao.getDraft("patient-2", "patient-2-template-1"))
+        assertNotNull(dao.getDraft("patient-1", "patient-1-template-2"))
+        assertEquals(0, dao.deleteDraft("patient-1", "patient-1-template-1"))
+    }
+
+    @Test
+    fun sameTemplateDraftsSurviveReopenAndCanBeUpdatedAndDeletedIndependently() = runBlocking {
+        val first = draft(draftId = "first").copy(answers = listOf(
+            FormAnswerV2(questionId = "q", answer = AnswerV2.createTextAnswer("first answer"))
+        ))
+        val second = draft(draftId = "second").copy(language = "French", answers = listOf(
+            FormAnswerV2(questionId = "q", answer = AnswerV2.createTextAnswer("second answer"))
+        ))
+        database.formV2DraftDao().upsert(first)
+        database.formV2DraftDao().upsert(second)
+        database.close()
+        database = openDatabase()
+        val dao = database.formV2DraftDao()
+        assertEquals(first, dao.getDraft("patient-1", "first"))
+        assertEquals(second, dao.getDraft("patient-1", "second"))
+
+        val edited = first.copy(language = "French", updatedAt = 3000L)
+        dao.upsert(edited)
+        assertEquals(edited, dao.getDraft("patient-1", "first"))
+        assertEquals(second, dao.getDraft("patient-1", "second"))
+        assertEquals(1, dao.deleteDraft("patient-1", "first"))
+        assertNull(dao.getDraft("patient-1", "first"))
+        assertEquals(second, dao.getDraft("patient-1", "second"))
+        assertEquals(1, countDrafts())
+    }
+
+    @Test
+    fun duplicateDraftIdIsRejectedByThePrimaryKey() = runBlocking {
+        val saved = draft()
+        database.formV2DraftDao().upsert(saved)
+        try {
+            database.openHelper.writableDatabase.execSQL("INSERT INTO FormV2Draft SELECT * FROM FormV2Draft")
+            fail("A draft ID must remain unique")
+        } catch (_: SQLiteConstraintException) {
+            assertEquals(1, countDrafts())
+            assertEquals(saved, database.formV2DraftDao().getDraft(saved.patientId, saved.draftId))
+        }
+    }
+
+    @Test
+    fun patientIdUpdateCascadesToEveryDraft() = runBlocking {
+        val first = draft(draftId = "first")
+        val second = draft(draftId = "second")
+        val dao = database.formV2DraftDao()
+        dao.upsert(first)
+        dao.upsert(second)
+        database.openHelper.writableDatabase.execSQL("UPDATE Patient SET id = 'renamed' WHERE id = 'patient-1'")
+        assertEquals(first.copy(patientId = "renamed"), dao.getDraft("renamed", "first"))
+        assertEquals(second.copy(patientId = "renamed"), dao.getDraft("renamed", "second"))
+        assertNull(dao.getDraft("patient-1", "first"))
+        assertNull(dao.getDraft("patient-1", "second"))
     }
 
     @Test
@@ -113,21 +173,23 @@ class FormV2DraftDaoTests {
         database.formV2DraftDao().upsert(saved)
         database.close()
         database = openDatabase()
-        assertEquals(saved, database.formV2DraftDao().getDraft("patient-1", "template-1"))
+        assertEquals(saved, database.formV2DraftDao().getDraft("patient-1", "patient-1-template-1"))
     }
 
     @Test
     fun clearAllTablesRemovesDraftsAsRequiredByLogout() = runBlocking {
         database.formV2DraftDao().upsert(draft())
         database.clearAllTables()
-        assertNull(database.formV2DraftDao().getDraft("patient-1", "template-1"))
+        assertNull(database.formV2DraftDao().getDraft("patient-1", "patient-1-template-1"))
     }
 
     @Test
     fun patientDeletionCascadesAndMissingPatientCannotHaveADraft() = runBlocking {
         database.formV2DraftDao().upsert(draft())
+        database.formV2DraftDao().upsert(draft(draftId = "second"))
         database.patientDao().deleteById("patient-1")
-        assertNull(database.formV2DraftDao().getDraft("patient-1", "template-1"))
+        assertNull(database.formV2DraftDao().getDraft("patient-1", "patient-1-template-1"))
+        assertNull(database.formV2DraftDao().getDraft("patient-1", "second"))
         try {
             database.formV2DraftDao().upsert(draft())
             fail("Expected the patient foreign key to reject the draft")
@@ -149,7 +211,7 @@ class FormV2DraftDaoTests {
 
         assertEquals(listOf(newTemplate), templateDao.getAvailableTemplates().map { it.template })
         assertEquals(oldTemplate, templateDao.getTemplate(oldTemplate.id)?.template)
-        assertEquals(oldDraft, database.formV2DraftDao().getDraft("patient-1", oldTemplate.id))
+        assertEquals(oldDraft, database.formV2DraftDao().getDraft("patient-1", oldDraft.draftId))
     }
 
     private fun openDatabase(): CradleDatabase = Room.databaseBuilder(
@@ -162,7 +224,12 @@ class FormV2DraftDaoTests {
             cursor.getInt(0)
         }
 
-    private fun draft(patientId: String = "patient-1", templateId: String = "template-1") = FormV2Draft(
+    private fun draft(
+        patientId: String = "patient-1",
+        templateId: String = "template-1",
+        draftId: String = "$patientId-$templateId"
+    ) = FormV2Draft(
+        draftId = draftId,
         patientId = patientId,
         formTemplateId = templateId,
         formTemplateVersion = 1,

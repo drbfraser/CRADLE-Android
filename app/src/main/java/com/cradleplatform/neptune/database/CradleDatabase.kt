@@ -33,7 +33,7 @@ import com.cradleplatform.neptune.model.Referral
 import com.cradleplatform.neptune.model.WorkflowInstance
 import com.cradleplatform.neptune.model.WorkflowTemplate
 
-const val CURRENT_DATABASE_VERSION = 11
+const val CURRENT_DATABASE_VERSION = 12
 
 /**
  * An interface for the local CRADLE database.
@@ -115,7 +115,8 @@ internal object Migrations {
     val ALL_MIGRATIONS: Array<Migration> by lazy {
         arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11
+            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
+            MIGRATION_11_12
         )
     }
 
@@ -378,11 +379,54 @@ internal object Migrations {
         }
     }
 
+    /** Version 11: Give each draft an independent ID, preserving its retry context and all answers. */
+    private val MIGRATION_10_11 = object : Migration(10, 11) {
+        override fun migrate(database: SupportSQLiteDatabase) {
+            database.execSQL(
+                """
+                CREATE TABLE FormV2Draft_new (
+                    `draftId` TEXT NOT NULL,
+                    `patientId` TEXT NOT NULL,
+                    `formTemplateId` TEXT NOT NULL,
+                    `formTemplateVersion` INTEGER NOT NULL,
+                    `formTemplate` TEXT NOT NULL,
+                    `answers` TEXT NOT NULL,
+                    `language` TEXT NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL,
+                    `submissionId` TEXT,
+                    `submissionTimeZoneId` TEXT,
+                    PRIMARY KEY(`draftId`),
+                    FOREIGN KEY(`patientId`) REFERENCES `Patient`(`id`)
+                        ON UPDATE CASCADE ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            // A random 128-bit local ID per row; submission IDs must remain unchanged for retries.
+            database.execSQL(
+                """
+                INSERT INTO FormV2Draft_new (
+                    draftId, patientId, formTemplateId, formTemplateVersion, formTemplate,
+                    answers, language, createdAt, updatedAt, submissionId, submissionTimeZoneId
+                )
+                SELECT lower(hex(randomblob(16))), patientId, formTemplateId, formTemplateVersion,
+                    formTemplate, answers, language, createdAt, updatedAt, submissionId, submissionTimeZoneId
+                FROM FormV2Draft
+                """.trimIndent()
+            )
+            database.execSQL("DROP TABLE FormV2Draft")
+            database.execSQL("ALTER TABLE FormV2Draft_new RENAME TO FormV2Draft")
+            database.execSQL(
+                "CREATE INDEX `index_FormV2Draft_patientId_updatedAt` ON FormV2Draft (`patientId`, `updatedAt`)"
+            )
+        }
+    }
+
     /**
-     * Version 11: Track the server's lastEdited for readings so edits can be synced.
+     * Version 12: Track the server's lastEdited for readings so edits can be synced.
      * Uploaded readings have the same lastEdited as the server, so it is copied over.
      */
-    private val MIGRATION_10_11 = object : Migration(10, 11) {
+    private val MIGRATION_11_12 = object : Migration(11, 12) {
         override fun migrate(database: SupportSQLiteDatabase) {
             database.execSQL("ALTER TABLE Reading ADD COLUMN `lastServerUpdate` INTEGER")
             database.execSQL(

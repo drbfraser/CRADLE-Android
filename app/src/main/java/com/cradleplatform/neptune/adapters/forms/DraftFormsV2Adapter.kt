@@ -9,6 +9,8 @@ import com.cradleplatform.neptune.R
 import com.cradleplatform.neptune.model.FormV2Draft
 import com.cradleplatform.neptune.model.getTranslation
 import com.cradleplatform.neptune.utilities.DateUtil
+import java.text.DateFormat
+import java.util.Date
 
 class DraftFormsV2Adapter(
     private val drafts: List<FormV2Draft>,
@@ -41,6 +43,12 @@ class DraftFormsV2Adapter(
             R.string.form_v2_draft_last_edited,
             DateUtil.getConciseDateString(draft.updatedAt / 1000, false)
         )
+        holder.details.text = context.getString(
+            R.string.form_v2_draft_details,
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(draft.createdAt)),
+            draft.language,
+            draft.formTemplateVersion
+        )
         holder.itemView.setOnClickListener { onDraftClick(draft) }
     }
 
@@ -52,5 +60,6 @@ class DraftFormsV2Adapter(
         val formName: TextView = view.findViewById(R.id.form_name)
         val patientInfo: TextView = view.findViewById(R.id.form_draft_patient_info)
         val updatedAt: TextView = view.findViewById(R.id.form_updated_at)
+        val details: TextView = view.findViewById(R.id.form_draft_details)
     }
 }
