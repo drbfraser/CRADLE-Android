@@ -135,7 +135,7 @@ internal class FormV2DraftChoiceViewModelTest {
         coEvery { dao.getDraftsByPatientId(any()) } returns emptyList()
         vm.retry()
         advanceUntilIdle()
-        assertEquals(FormV2DraftChoiceState.Choices(emptyList(), missingDraft = false), vm.state.value)
+        assertEquals(FormV2DraftChoiceState.Choices(emptyList(), missingDraft = true), vm.state.value)
         assertNoWrites()
     }
 
@@ -158,6 +158,30 @@ internal class FormV2DraftChoiceViewModelTest {
         advanceUntilIdle()
         assertEquals(FormV2DraftChoiceState.Open(saved), vm.state.value)
         coVerify(exactly = 1) { dao.getDraft("patient-1", "saved") }
+    }
+
+    @Test
+    fun `retry distinguishes missing selection from other remaining drafts`() = runTest(dispatcher) {
+        val saved = draft("saved")
+        val another = draft("another")
+        coEvery { dao.getDraftsByPatientId(any()) } returns listOf(saved, another)
+        coEvery { dao.getDraft("patient-1", "saved") } throws IllegalStateException("unavailable")
+        val vm = viewModel()
+        advanceUntilIdle()
+        vm.continueDraft("saved")
+        advanceUntilIdle()
+        assertEquals(FormV2DraftChoiceState.Error, vm.state.value)
+        vm.retry()
+        advanceUntilIdle()
+        assertEquals(FormV2DraftChoiceState.Choices(listOf(another, saved)), vm.state.value)
+
+        vm.continueDraft("saved")
+        advanceUntilIdle()
+        coEvery { dao.getDraftsByPatientId(any()) } returns listOf(another)
+        vm.retry()
+        advanceUntilIdle()
+        assertEquals(FormV2DraftChoiceState.Choices(listOf(another), missingDraft = true), vm.state.value)
+        assertNoWrites()
     }
 
     private fun viewModel(classification: String? = "class-1") = FormV2DraftChoiceViewModel(dao,

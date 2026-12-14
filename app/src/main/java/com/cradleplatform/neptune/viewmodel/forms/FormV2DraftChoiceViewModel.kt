@@ -1,5 +1,6 @@
 package com.cradleplatform.neptune.viewmodel.forms
 
+import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -28,7 +29,7 @@ class FormV2DraftChoiceViewModel @Inject constructor(
     private val patientId: String = requireNotNull(savedStateHandle[PATIENT_ID])
     private val templateId: String = requireNotNull(savedStateHandle[TEMPLATE_ID])
     private val classificationId: String? = savedStateHandle[CLASSIFICATION_ID]
-    private var autoOpenWhenEmpty = true
+    private var attemptedDraftId: String? = null
     private val _state = MutableStateFlow<FormV2DraftChoiceState>(FormV2DraftChoiceState.Loading)
     val state = _state.asStateFlow()
 
@@ -51,7 +52,7 @@ class FormV2DraftChoiceViewModel @Inject constructor(
     fun continueDraft(draftId: String) {
         val choices = _state.value as? FormV2DraftChoiceState.Choices ?: return
         if (choices.drafts.none { it.draftId == draftId }) return
-        autoOpenWhenEmpty = false
+        attemptedDraftId = draftId
         _state.value = FormV2DraftChoiceState.Loading
         viewModelScope.launch {
             try {
@@ -59,11 +60,12 @@ class FormV2DraftChoiceViewModel @Inject constructor(
                 if (draft != null && matches(draft)) {
                     _state.value = FormV2DraftChoiceState.Open(draft)
                 } else {
-                    loadDrafts(missingDraft = true)
+                    loadDrafts()
                 }
             } catch (exception: CancellationException) {
                 throw exception
-            } catch (_: Exception) {
+            } catch (exception: Exception) {
+                Log.e(javaClass.simpleName, "Failed to load selected V2 draft", exception)
                 _state.value = FormV2DraftChoiceState.Error
             }
         }
@@ -73,18 +75,20 @@ class FormV2DraftChoiceViewModel @Inject constructor(
         _state.value = FormV2DraftChoiceState.Finished
     }
 
-    private suspend fun loadDrafts(missingDraft: Boolean = false) {
+    private suspend fun loadDrafts() {
         try {
             val drafts = draftDao.getDraftsByPatientId(patientId).filter(::matches)
                 .sortedWith(compareByDescending<FormV2Draft> { it.updatedAt }.thenBy { it.draftId })
-            _state.value = if (drafts.isEmpty() && autoOpenWhenEmpty) {
+            val missingDraft = attemptedDraftId?.let { id -> drafts.none { it.draftId == id } } ?: false
+            _state.value = if (drafts.isEmpty() && attemptedDraftId == null) {
                 FormV2DraftChoiceState.Open(null)
             } else {
                 FormV2DraftChoiceState.Choices(drafts, missingDraft = missingDraft)
             }
         } catch (exception: CancellationException) {
             throw exception
-        } catch (_: Exception) {
+        } catch (exception: Exception) {
+            Log.e(javaClass.simpleName, "Failed to load V2 draft choices", exception)
             _state.value = FormV2DraftChoiceState.Error
         }
     }
