@@ -66,6 +66,17 @@ class FormV2DraftChoiceDialog : DialogFragment() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        dialog?.window?.decorView?.post {
+            if (!isAdded || isRemoving || dialog?.isShowing != true) return@post
+            val manager = parentFragmentManager
+            if (manager.isStateSaved) return@post
+            manager.beginTransaction().detach(this).commitNow()
+            manager.beginTransaction().attach(this).commitNow()
+        }
+    }
+
     private fun render(state: FormV2DraftChoiceState) {
         val alert = dialog as? AlertDialog ?: return
         alert.setTitle(getString(R.string.form_v2_draft_choice_title, requireArguments().getString(FORM_NAME)))
