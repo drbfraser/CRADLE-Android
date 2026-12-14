@@ -59,7 +59,7 @@ class FormV2DraftChoiceViewModel @Inject constructor(
                 if (draft != null && matches(draft)) {
                     _state.value = FormV2DraftChoiceState.Open(draft)
                 } else {
-                    loadDrafts()
+                    loadDrafts(missingDraft = true)
                 }
             } catch (exception: CancellationException) {
                 throw exception
@@ -73,14 +73,14 @@ class FormV2DraftChoiceViewModel @Inject constructor(
         _state.value = FormV2DraftChoiceState.Finished
     }
 
-    private suspend fun loadDrafts() {
+    private suspend fun loadDrafts(missingDraft: Boolean = false) {
         try {
             val drafts = draftDao.getDraftsByPatientId(patientId).filter(::matches)
                 .sortedWith(compareByDescending<FormV2Draft> { it.updatedAt }.thenBy { it.draftId })
             _state.value = if (drafts.isEmpty() && autoOpenWhenEmpty) {
                 FormV2DraftChoiceState.Open(null)
             } else {
-                FormV2DraftChoiceState.Choices(drafts, missingDraft = !autoOpenWhenEmpty)
+                FormV2DraftChoiceState.Choices(drafts, missingDraft = missingDraft)
             }
         } catch (exception: CancellationException) {
             throw exception

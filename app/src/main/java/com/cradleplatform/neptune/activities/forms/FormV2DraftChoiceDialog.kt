@@ -4,9 +4,7 @@ import android.app.Dialog
 import android.os.Bundle
 import android.view.View
 import android.widget.ArrayAdapter
-import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.DialogFragment
@@ -24,33 +22,39 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+import android.content.res.Configuration
 
 @AndroidEntryPoint
 class FormV2DraftChoiceDialog : DialogFragment() {
     private val viewModel: FormV2DraftChoiceViewModel by viewModels()
-    private lateinit var message: TextView
     private lateinit var list: ListView
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val context = requireContext()
-        val padding = (24 * resources.displayMetrics.density).toInt()
-        message = TextView(context).apply { setPadding(padding, padding, padding, padding) }
-        list = ListView(context)
-        val content = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(message)
-            addView(list, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (240 * resources.displayMetrics.density).toInt()
-            ))
+        list = ListView(context).apply {
+            dividerHeight = (resources.displayMetrics.density).toInt()
+            setPadding(0, (12 * resources.displayMetrics.density).toInt(), 0, 0)
         }
         return MaterialAlertDialogBuilder(context)
             .setTitle(getString(R.string.form_v2_draft_choice_title, requireArguments().getString(FORM_NAME)))
-            .setView(content)
+            .setMessage(R.string.form_v2_draft_choice_loading)
+            .setView(list)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(getString(R.string.form_v2_older_draft_start_new,
                 requireArguments().getInt(VERSION)), null)
-            .create()
+            .create().also { dialog ->
+                dialog.setOnShowListener {
+                    val heightDp = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                        160
+                    } else {
+                        240
+                    }
+                    list.layoutParams = list.layoutParams.apply {
+                        height = (heightDp * resources.displayMetrics.density).toInt()
+                    }
+                    list.requestLayout()
+                }
+            }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,8 +85,8 @@ class FormV2DraftChoiceDialog : DialogFragment() {
             View.GONE
         }
         when (state) {
-            FormV2DraftChoiceState.Loading -> message.setText(R.string.form_v2_draft_choice_loading)
-            FormV2DraftChoiceState.Error -> message.setText(R.string.form_v2_draft_choice_error)
+            FormV2DraftChoiceState.Loading -> alert.setMessage(getString(R.string.form_v2_draft_choice_loading))
+            FormV2DraftChoiceState.Error -> alert.setMessage(getString(R.string.form_v2_draft_choice_error))
             is FormV2DraftChoiceState.Choices -> showChoices(state)
             is FormV2DraftChoiceState.Open -> {
                 val args = requireArguments()
@@ -100,15 +104,17 @@ class FormV2DraftChoiceDialog : DialogFragment() {
 
     private fun showChoices(state: FormV2DraftChoiceState.Choices) {
         val version = requireArguments().getInt(VERSION)
-        message.text = if (state.drafts.any { it.formTemplateVersion < version }) {
+        val explanation = if (state.drafts.any { it.formTemplateVersion < version }) {
             (dialog as? AlertDialog)?.setTitle(R.string.form_v2_older_draft_title)
             getString(R.string.form_v2_older_draft_message, requireArguments().getString(FORM_NAME), version)
         } else {
             getString(R.string.form_v2_draft_choice_message)
         }
+        val alert = dialog as? AlertDialog ?: return
+        alert.setMessage(explanation)
         if (state.missingDraft) {
             val missingMessage = getString(R.string.form_v2_draft_choice_missing)
-            message.text = if (state.drafts.isEmpty()) missingMessage else "$missingMessage\n\n${message.text}"
+            alert.setMessage(if (state.drafts.isEmpty()) missingMessage else "$missingMessage\n\n$explanation")
         }
         val dates = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM)
         val rows = state.drafts.map { draft ->

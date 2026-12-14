@@ -135,7 +135,7 @@ internal class FormV2DraftChoiceViewModelTest {
         coEvery { dao.getDraftsByPatientId(any()) } returns emptyList()
         vm.retry()
         advanceUntilIdle()
-        assertEquals(FormV2DraftChoiceState.Choices(emptyList(), missingDraft = true), vm.state.value)
+        assertEquals(FormV2DraftChoiceState.Choices(emptyList(), missingDraft = false), vm.state.value)
         assertNoWrites()
     }
 
