@@ -52,7 +52,6 @@ class FormV2DraftChoiceDialog : DialogFragment() {
                     list.layoutParams = list.layoutParams.apply {
                         height = (heightDp * resources.displayMetrics.density).toInt()
                     }
-                    list.requestLayout()
                 }
             }
     }
@@ -160,6 +159,7 @@ class FormV2DraftChoiceDialog : DialogFragment() {
                     putInt(VERSION, template.version)
                     putString(LANGUAGE, language)
                     putString(FORM_NAME, template.classification.name.getTranslation(language ?: "English")
+                        ?.takeIf { it.isNotBlank() }
                         ?: activity.getString(R.string.form_v2_unnamed))
                 }
             }.showNow(manager, TAG)
