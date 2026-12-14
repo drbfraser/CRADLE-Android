@@ -9,7 +9,6 @@ import android.widget.AutoCompleteTextView
 import android.widget.Button
 import android.widget.TextView
 import androidx.activity.viewModels
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -20,11 +19,7 @@ import com.cradleplatform.neptune.adapters.forms.FormTemplateListV2Adapter
 import com.cradleplatform.neptune.viewmodel.forms.FormTemplateDetailV2State
 import com.cradleplatform.neptune.viewmodel.forms.FormTemplateListV2State
 import com.cradleplatform.neptune.viewmodel.forms.FormTemplateListV2ViewModel
-import com.cradleplatform.neptune.model.FormTemplateV2
-import com.cradleplatform.neptune.model.FormV2Draft
 import com.cradleplatform.neptune.model.getAvailableLanguages
-import com.cradleplatform.neptune.model.getTranslation
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -37,7 +32,6 @@ import kotlinx.coroutines.launch
 class FormTemplateListV2Activity : AppCompatActivity() {
 
     private val viewModel: FormTemplateListV2ViewModel by viewModels()
-    private var olderDraftDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,14 +81,8 @@ class FormTemplateListV2Activity : AppCompatActivity() {
                             }
                             fetch.setOnClickListener {
                                 val selectedLanguage = viewModel.selectedLanguage ?: return@setOnClickListener
-                                lifecycleScope.launch {
-                                    val olderDraft = viewModel.findOlderDraft(template)
-                                    if (olderDraft == null) {
-                                        openForm(template.id, selectedLanguage)
-                                    } else {
-                                        showOlderDraftDialog(olderDraft, template, selectedLanguage)
-                                    }
-                                }
+                                FormV2DraftChoiceDialog.show(this@FormTemplateListV2Activity, template,
+                                    intent.getStringExtra(EXTRA_PATIENT_ID), selectedLanguage)
                             }
                         } else if (state is FormTemplateDetailV2State.Error) {
                             detailError.text = getString(R.string.form_template_v2_error, state.message)
@@ -110,11 +98,6 @@ class FormTemplateListV2Activity : AppCompatActivity() {
                 viewModel.state.collectLatest { state -> updateUIFromState(state) }
             }
         }
-    }
-
-    override fun onDestroy() {
-        olderDraftDialog?.dismiss()
-        super.onDestroy()
     }
 
     private fun updateUIFromState(state: FormTemplateListV2State) {
@@ -165,28 +148,6 @@ class FormTemplateListV2Activity : AppCompatActivity() {
                 errorText.text = getString(R.string.form_template_v2_error, state.message)
             }
         }
-    }
-
-    private fun openForm(templateId: String, language: String) {
-        startActivity(FormV2RenderingActivity.makeNewIntent(this, templateId,
-            intent.getStringExtra(EXTRA_PATIENT_ID), language))
-    }
-
-    private fun showOlderDraftDialog(olderDraft: FormV2Draft, newestTemplate: FormTemplateV2, language: String) {
-        if (olderDraftDialog?.isShowing == true) return
-        val formName = newestTemplate.classification.name.getTranslation(language)
-            ?.takeIf { it.isNotBlank() } ?: getString(R.string.form_v2_unnamed)
-        olderDraftDialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.form_v2_older_draft_title)
-            .setMessage(getString(R.string.form_v2_older_draft_message, formName,
-                olderDraft.formTemplateVersion, newestTemplate.version))
-            .setNegativeButton(
-                getString(R.string.form_v2_older_draft_continue, olderDraft.formTemplateVersion)
-            ) { _, _ -> startActivity(FormV2RenderingActivity.makeDraftIntent(this, olderDraft)) }
-            .setPositiveButton(
-                getString(R.string.form_v2_older_draft_start_new, newestTemplate.version)
-            ) { _, _ -> openForm(newestTemplate.id, language) }
-            .show()
     }
 
     private fun setUpActionBar() {
