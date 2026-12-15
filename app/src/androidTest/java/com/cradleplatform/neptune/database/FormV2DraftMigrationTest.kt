@@ -136,7 +136,7 @@ class FormV2DraftMigrationTest {
     }
 
     @Test
-    fun migrateV1ToCurrentPreservesV1DataAndValidatesSchema() {
+    fun migrateV1ToCurrentRemovesLegacyFormsAndPreservesPatient() {
         val oldDatabase = helper.createDatabase(DATABASE, 3)
         oldDatabase.execSQL("PRAGMA foreign_keys = ON")
         insertPatient(oldDatabase)
@@ -147,10 +147,9 @@ class FormV2DraftMigrationTest {
             DATABASE, CURRENT_DATABASE_VERSION, true, *Migrations.ALL_MIGRATIONS
         )
         migrated.execSQL("PRAGMA foreign_keys = ON")
+        assertLegacyFormTablesRemoved(migrated)
         assertEquals(1, count(migrated, "Patient"))
-        assertEquals(1, count(migrated, "FormResponse"))
         assertEquals("Existing patient", value(migrated, "Patient", "name"))
-        assertEquals("{\"q1\":{\"text\":\"existing answer\"}}", value(migrated, "FormResponse", "answers"))
         assertTrue(rows(migrated, "FormV2Draft").isEmpty())
         assertEquals(0, count(migrated, "FormSubmissionV2Entity"))
 
@@ -158,14 +157,22 @@ class FormV2DraftMigrationTest {
     }
 
     @Test
-    fun migrate10To11PreservesDraftsAndExistingData() {
-        val databaseName = "$DATABASE-10-to-11"
+    fun migrate10ToCurrentPreservesV2DataAndRemovesLegacyForms() {
+        val databaseName = "$DATABASE-10-to-current"
         val oldDatabase = helper.createDatabase(databaseName, 10)
         oldDatabase.execSQL("PRAGMA foreign_keys = ON")
         insertPatient(oldDatabase)
         insertV1FormResponse(oldDatabase)
         insertVersion10Draft(oldDatabase, "template-1", true)
         insertVersion10Draft(oldDatabase, "template-2", false)
+        oldDatabase.execSQL(
+            """
+            INSERT INTO Reading
+                (id, patientId, dateTaken, bloodPressure, symptoms, isFlaggedForFollowUp,
+                 previousReadingIds, isUploadedToServer, lastEdited)
+            VALUES ('reading-1', 'patient-1', 1000, '{}', '', 0, '', 1, 2000)
+            """.trimIndent()
+        )
         oldDatabase.execSQL("INSERT INTO FormTemplateV2Entity VALUES ('template-1', '{\"cached\":true}', 1)")
         oldDatabase.execSQL(
             """
@@ -193,6 +200,18 @@ class FormV2DraftMigrationTest {
         val reopened = helper.runMigrationsAndValidate(databaseName, 11, true, *Migrations.ALL_MIGRATIONS)
         assertEquals(drafts.toSet(), snapshot(reopened, "FormV2Draft").toSet())
         reopened.close()
+
+        val current = helper.runMigrationsAndValidate(
+            databaseName, CURRENT_DATABASE_VERSION, true, *Migrations.ALL_MIGRATIONS
+        )
+        assertLegacyFormTablesRemoved(current)
+        assertEquals("2000", value(current, "Reading", "lastServerUpdate"))
+        assertEquals(drafts.toSet(), snapshot(current, "FormV2Draft").toSet())
+        (unchangedTables - "FormResponse").forEach {
+            assertEquals(expectedData.getValue(it), snapshot(current, it))
+        }
+        current.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
+        current.close()
     }
 
     @Test
@@ -203,6 +222,12 @@ class FormV2DraftMigrationTest {
         assertEquals(0, count(migrated, "FormV2Draft"))
         migrated.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
         migrated.close()
+    }
+
+    private fun assertLegacyFormTablesRemoved(database: SupportSQLiteDatabase) {
+        database.query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('FormResponse', 'FormClassification')"
+        ).use { assertFalse(it.moveToFirst()) }
     }
 
     private fun insertVersion10Draft(database: SupportSQLiteDatabase, templateId: String, hasSubmission: Boolean) {
