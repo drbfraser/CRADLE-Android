@@ -156,6 +156,10 @@ class PatientReadingViewModel @Inject constructor(
 
     private var originalReadingId: String? = null
 
+    /** Referrals can't be added when editing a reading that's already on the server. */
+    var isEditingServerReading = false
+        private set
+
     /**
      * If not creating a new patient, the patient and reading requested will be asynchronously
      * initialized, and then [isInitialized] will emit true if no errors occur.
@@ -214,9 +218,7 @@ class PatientReadingViewModel @Inject constructor(
 
                 when (reasonForLaunch) {
                     ReadingActivity.LaunchReason.LAUNCH_REASON_EDIT_READING -> {
-                        check(!reading.isUploadedToServer) {
-                            "trying to edit a reading that has already been uploaded"
-                        }
+                        isEditingServerReading = reading.lastServerUpdate != null
                         decompose(patient, reading)
                     }
 
@@ -1603,7 +1605,7 @@ class PatientReadingViewModel @Inject constructor(
 
                 // If user selected to send a referral, handle that. When the AdviceFragment sees
                 // REFERRAL_REQUIRED, it launches a referral dialog.
-                if (adviceReferralButtonId.value == R.id.send_referral_radio_button) {
+                if (isSendingReferral()) {
                     // Don't save the reading / patient yet; we need the AdviceFragment to launch a
                     // referral dialog.
                     return@withContext ReadingFlowSaveResult.ReferralRequired
@@ -1649,6 +1651,8 @@ class PatientReadingViewModel @Inject constructor(
                     isReadingFromServer = false
                 )
             } else {
+                // An edited reading has to be uploaded again.
+                readingFromBuilder.isUploadedToServer = false
                 readingManager.addReading(readingFromBuilder, isReadingFromServer = false)
             }
         }
@@ -1668,7 +1672,8 @@ class PatientReadingViewModel @Inject constructor(
     val adviceFollowUpButtonId = MutableLiveData<Int?>()
     val adviceReferralButtonId = MutableLiveData<Int?>()
 
-    fun isSendingReferral() = adviceReferralButtonId.value == R.id.send_referral_radio_button
+    fun isSendingReferral() =
+        !isEditingServerReading && adviceReferralButtonId.value == R.id.send_referral_radio_button
 
     val adviceText: LiveData<String> = adviceManager.adviceText
     val recommendedAdvice: LiveData<RecommendedAdvice>
@@ -1816,7 +1821,7 @@ class PatientReadingViewModel @Inject constructor(
                     R.id.no_follow_up_needed_radio_button
                 }
 
-                adviceReferralButtonId.value = if (isReferralRecommended) {
+                adviceReferralButtonId.value = if (isReferralRecommended && !isEditingServerReading) {
                     R.id.send_referral_radio_button
                 } else {
                     R.id.no_referral_radio_button

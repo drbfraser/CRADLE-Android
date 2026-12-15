@@ -5,6 +5,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <data>
+        <import type="android.view.View" />
         <import type="com.cradleplatform.neptune.binding.Converter" />
         <import type="com.cradleplatform.neptune.model.RetestAdvice" />
         <import type="com.cradleplatform.neptune.activities.newPatient.ReadingActivity.LaunchReason"/>
@@ -239,7 +240,8 @@
                     android:layout_marginEnd="8dp"
                     android:layout_marginBottom="16dp"
                     app:cardBackgroundColor="#FFFFFF"
-                    app:cardElevation="3dp">
+                    app:cardElevation="3dp"
+                    android:visibility="@{viewModel.isEditingServerReading ? View.GONE : View.VISIBLE}">
 
                     <androidx.constraintlayout.widget.ConstraintLayout
                         android:layout_width="match_parent"

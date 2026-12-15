@@ -59,6 +59,7 @@ class PatientManager @Inject constructor(
             patientDao.updateOrInsertIfNotExists(patient)
             if (isReadingFromServer) {
                 reading.isUploadedToServer = true
+                reading.lastServerUpdate = reading.lastEdited
             }
             readingDao.insert(reading)
         }
@@ -73,7 +74,10 @@ class PatientManager @Inject constructor(
         areReadingsFromServer: Boolean
     ) {
         if (areReadingsFromServer) {
-            readings.forEach { it.isUploadedToServer = true }
+            readings.forEach {
+                it.isUploadedToServer = true
+                it.lastServerUpdate = it.lastEdited
+            }
         }
 
         database.withTransaction {

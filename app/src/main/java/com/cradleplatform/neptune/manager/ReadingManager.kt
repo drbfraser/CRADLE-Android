@@ -39,7 +39,10 @@ class ReadingManager @Inject constructor(
      * @param reading the reading to insert
      */
     suspend fun addReading(reading: Reading, isReadingFromServer: Boolean) {
-        if (isReadingFromServer) reading.isUploadedToServer = true
+        if (isReadingFromServer) {
+            reading.isUploadedToServer = true
+            reading.lastServerUpdate = reading.lastEdited
+        }
 
         readingDao.updateOrInsertIfNotExists(reading)
     }

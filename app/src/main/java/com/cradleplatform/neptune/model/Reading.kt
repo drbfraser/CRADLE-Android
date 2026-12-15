@@ -104,7 +104,9 @@ data class Reading(
     @ColumnInfo var previousReadingIds: List<String> = emptyList(),
     @ColumnInfo var isUploadedToServer: Boolean = false,
     @ColumnInfo var lastEdited: Long,
-    @ColumnInfo var userId: Int?
+    @ColumnInfo var userId: Int?,
+    /** The server's lastEdited this device last saw; sent as `base` when uploading an edit. */
+    @ColumnInfo var lastServerUpdate: Long? = null
 ) : Serializable, Verifiable<Reading> {
 
     /**
@@ -172,6 +174,7 @@ data class Reading(
                     previousReadingIds.joinToString(",")
                 )
                 gen.writeLongField(ReadingField.LAST_EDITED, lastEdited)
+                gen.writeOptLongField(ReadingField.BASE, lastServerUpdate)
 
                 gen.writeEndObject()
             }
@@ -569,6 +572,7 @@ private enum class ReadingField(override val text: String) : Field {
     IS_FLAGGED_FOR_FOLLOW_UP("isFlaggedForFollowUp"),
     PREVIOUS_READING_IDS("retestOfPreviousReadingIds"),
     LAST_EDITED("lastEdited"),
+    BASE("base"),
     USER_ID("userId"),
     REFERRAL("referral"),
     FOLLOW_UP("followUp"),
