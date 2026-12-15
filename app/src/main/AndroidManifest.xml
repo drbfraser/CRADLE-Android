@@ -124,10 +124,6 @@
             android:label="Settings"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity
-            android:name=".activities.forms.FormSelectionActivity"
-            android:label="Form Selection"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
-        <activity
             android:name=".activities.forms.SavedFormsActivity"
             android:label="Saved Forms"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />

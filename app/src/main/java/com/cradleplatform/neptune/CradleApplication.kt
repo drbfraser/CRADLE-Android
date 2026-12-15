@@ -36,7 +36,6 @@ import com.cradleplatform.neptune.activities.patients.PatientsActivity
 import com.cradleplatform.neptune.activities.settings.HealthFacilitiesActivity
 import com.cradleplatform.neptune.activities.settings.SettingsActivity
 import com.cradleplatform.neptune.activities.statistics.StatsActivity
-import com.cradleplatform.neptune.activities.forms.FormSelectionActivity
 import com.cradleplatform.neptune.activities.forms.SavedFormsActivity
 import com.cradleplatform.neptune.activities.forms.FormRenderingActivity
 import com.cradleplatform.neptune.activities.forms.FormTemplateListV2Activity
@@ -134,7 +133,6 @@ class CradleApplication : Application(), Configuration.Provider {
             is PatientUpdateDrugMedicalActivity,
             is EditPregnancyActivity,
             is PinPassActivity,
-            is FormSelectionActivity,
             is SavedFormsActivity,
             is FormRenderingActivity,
             is FormTemplateListV2Activity,

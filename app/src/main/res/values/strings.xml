@@ -684,8 +684,6 @@
     <string name="setting_btn">TODO</string>
     <string name="add_pregnancy_btn">Add pregnancy</string>
     <string name="textview">TextView</string>
-    <string name="warn_no_form_template_selected">Please Select a form</string>
-    <string name="war_no_form_language_selected">Please Select a Language</string>
     <string name="create_new_form">Create New Form</string>
     <string name="see_saved_forms">See Draft Forms</string>
     <string name="saved_forms_empty_title">No Draft Forms Saved</string>
@@ -741,7 +739,6 @@
     <string name="form_template_detail_v2_empty">This template has no questions.</string>
     <string name="form_template_detail_v2_error">Couldn\'t load this template: %1$s</string>
     <string name="form_v2_start_button">Start V2 form</string>
-    <string name="create_new_form_v2">Create new form (V2)</string>
     <string name="form_v2_newer_template_notice">This draft uses an older version of %1$s. It will still submit correctly. To use the newest version, go back and start a new form.</string>
     <string name="form_v2_draft_choice_title">Saved drafts: %1$s</string>
     <string name="form_v2_draft_choice_loading">Checking saved drafts…</string>
