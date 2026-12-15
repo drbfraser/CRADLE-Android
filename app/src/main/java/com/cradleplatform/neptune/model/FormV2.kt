@@ -100,6 +100,7 @@ data class FormTemplateQuestionV2(
     @SerializedName("allowFutureDates") val allowFutureDates: Boolean?,
     @SerializedName("allowPastDates") val allowPastDates: Boolean?,
     @SerializedName("visibleCondition") val visibleCondition: List<VisibleConditionV2>? = emptyList(),
+    @SerializedName("validationRules") val validationRules: List<ValidationRuleV2>? = null,
     @SerializedName("stringMaxLength") val stringMaxLength: Int?,
     @SerializedName("stringMaxLines") val stringMaxLines: Int?,
     @SerializedName("numMin") val numMin: Double?,
@@ -219,4 +220,11 @@ data class FormSubmissionWithAnswersV2(
     @SerializedName("archived") val archived: Boolean,
     @SerializedName("answers") val answers: List<AnswerWithQuestionV2>?,
     @SerializedName("revision") val revision: Long? = null,
+) : Serializable
+
+data class ValidationRuleV2(
+    @SerializedName("type") val type: String?,
+    @SerializedName("otherUserQuestionId") val otherUserQuestionId: String?,
+    @SerializedName("tolerance") val tolerance: Int? = 0,
+    @SerializedName("message") val message: String? = null,
 ) : Serializable

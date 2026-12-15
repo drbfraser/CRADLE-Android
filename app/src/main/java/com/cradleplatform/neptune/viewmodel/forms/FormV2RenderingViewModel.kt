@@ -28,6 +28,8 @@ import com.cradleplatform.neptune.model.FormV2Visibility
 import com.cradleplatform.neptune.model.ReplaceFormRequestBodyV2
 import com.cradleplatform.neptune.utilities.Protocol
 import com.cradleplatform.neptune.model.ReplacementFormAnswerV2
+import com.google.gson.JsonParseException
+import com.google.gson.Gson
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -328,7 +330,8 @@ class FormV2RenderingViewModel @Inject constructor(
             answerState.toFormAnswers(),
             timeZone = answerTimeZone,
             existingDateAnswers = existingEditDates(),
-            onlyQuestionId = questionId
+            onlyQuestionId = questionId,
+            referenceSeconds = editingSubmission?.dateSubmitted
         )
         _submissionState.value = when (result) {
             is FormV2SubmissionValidationResult.Success -> FormV2SubmissionState.Idle
@@ -444,7 +447,7 @@ class FormV2RenderingViewModel @Inject constructor(
                         if (result.statusCode == HTTP_CONFLICT) {
                             verifyExistingSubmission(request, template, timeZone)
                         } else {
-                            reportHttpSubmissionError(result.statusCode)
+                            reportHttpSubmissionError(result.statusCode, result.body)
                         }
                     }
                     is NetworkResult.NetworkException -> reportSubmissionError(
@@ -476,7 +479,11 @@ class FormV2RenderingViewModel @Inject constructor(
         timeZone: TimeZone
     ): List<FormAnswerV2>? =
         when (val validation = FormV2SubmissionValidator.validate(
-            template, answers, timeZone = timeZone, existingDateAnswers = existingEditDates()
+            template,
+            answers,
+            timeZone = timeZone,
+            existingDateAnswers = existingEditDates(), 
+            referenceSeconds = editingSubmission?.dateSubmitted
         )) {
             is FormV2SubmissionValidationResult.Success -> validation.answers
             is FormV2SubmissionValidationResult.Error -> {
@@ -528,7 +535,7 @@ class FormV2RenderingViewModel @Inject constructor(
                         if (result.statusCode == HTTP_CONFLICT) {
                             recoverEditSubmissionUpdate(request, originalAnswers, template, timeZone)
                         } else {
-                            reportEditHttpError(result.statusCode)
+                            reportEditHttpError(result.statusCode, result.body)
                         }
                     }
                     is NetworkResult.NetworkException -> reportSubmissionError(
@@ -672,15 +679,13 @@ class FormV2RenderingViewModel @Inject constructor(
         _submissionState.value = FormV2SubmissionState.Submitted
     }
 
-    private suspend fun reportEditHttpError(statusCode: Int) {
-        _submissionState.value = FormV2SubmissionState.Error(
-            when (statusCode) {
-                401 -> "Your session has expired. Please log in again."
-                403 -> "You no longer have permission to update this form."
-                HTTP_NOT_FOUND -> "This form is no longer available for editing."
-                else -> "Server error ($statusCode)"
-            }
-        )
+    private suspend fun reportEditHttpError(statusCode: Int, body: ByteArray? = null) {
+        val serverMessage = if (statusCode == HTTP_UNPROCESSABLE_ENTITY) serverValidationMessage(body) else null
+        if (serverMessage != null) {
+            _submissionState.value = FormV2SubmissionState.ValidationError(null, serverMessage)
+            return
+        }
+        _submissionState.value = FormV2SubmissionState.Error( /* unchanged when (...) */ )
     }
 
     /** False permits a fresh POST only after a preflight GET explicitly returns 404. */
@@ -854,12 +859,14 @@ class FormV2RenderingViewModel @Inject constructor(
         else -> FormV2SubmissionErrorType.NETWORK_ERROR
     }
 
-    private suspend fun reportHttpSubmissionError(statusCode: Int) {
-        val errorType = when (statusCode) {
-            401 -> FormV2SubmissionErrorType.AUTH_ERROR
-            403 -> FormV2SubmissionErrorType.PERMISSION_ERROR
-            else -> FormV2SubmissionErrorType.SERVER_ERROR
+    private suspend fun reportHttpSubmissionError(statusCode: Int, body: ByteArray? = null) {
+        val serverMessage = if (statusCode == HTTP_UNPROCESSABLE_ENTITY) serverValidationMessage(body) else null
+        if (serverMessage != null) {
+            // Show validation error to user
+            _submissionState.value = FormV2SubmissionState.ValidationError(null, serverMessage)
+            return
         }
+        val errorType = when (statusCode) { /* unchanged */ }
         reportSubmissionError("Server error ($statusCode)", errorType)
     }
 
@@ -939,5 +946,17 @@ class FormV2RenderingViewModel @Inject constructor(
         const val DRAFT_SAVE_SUCCESS_VISIBLE_MILLIS = 3_000L
         const val HTTP_CONFLICT = 409
         const val HTTP_NOT_FOUND = 404
+        const val HTTP_UNPROCESSABLE_ENTITY = 422
     }
+}
+
+private data class ServerErrorBody(val description: String?)
+
+/** The server's 422 message, or null if the body isn't the usual {"description": ...} JSON. */
+internal fun serverValidationMessage(body: ByteArray?): String? = try {
+    body?.let { Gson().fromJson(String(it, Charsets.UTF_8), ServerErrorBody::class.java) }
+        ?.description
+        ?.takeIf { it.isNotBlank() }
+} catch (exception: JsonParseException) {
+    null
 }

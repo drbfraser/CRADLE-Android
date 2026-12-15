@@ -16,6 +16,7 @@ object FormV2SubmissionValidator {
         timeZone: TimeZone = TimeZone.getDefault(),
         existingDateAnswers: Map<String, String> = emptyMap(),
         onlyQuestionId: String? = null,
+        referenceSeconds: Long? = null,
     ): FormV2SubmissionValidationResult {
         val questions = template.questions.orEmpty()
         val duplicateQuestionId = questions.mapNotNull { it.id }
@@ -113,6 +114,8 @@ object FormV2SubmissionValidator {
                 submissionAnswers.add(formAnswer)
             }
         }
+        val ruleError = validateRules(questions, submissionAnswers, referenceSeconds ?: nowSeconds, onlyQuestionId)
+        if (ruleError != null) return ruleError
         return FormV2SubmissionValidationResult.Success(submissionAnswers)
     }
 
@@ -178,5 +181,16 @@ object FormV2SubmissionValidator {
             selectedIndices.any { it !in question.mcOptions.orEmpty().indices } -> "Selected option does not exist."
             else -> null
         }
+    }
+
+    private fun wholeYearsBetweenUtc(startSeconds: Long, endSeconds: Long): Int {
+        val utc = TimeZone.getTimeZone("UTC")
+        val start = Calendar.getInstance(utc).apply { timeInMillis = startSeconds * 1000 }
+        val end = Calendar.getInstance(utc).apply { timeInMillis = endSeconds * 1000 }
+        var years = end.get(Calendar.YEAR) - start.get(Calendar.YEAR)
+        val endMd = end.get(Calendar.MONTH) * 100 + end.get(Calendar.DAY_OF_MONTH)
+        val startMd = start.get(Calendar.MONTH) * 100 + start.get(Calendar.DAY_OF_MONTH)
+        if (endMd < startMd) years--          // handles 29 Feb → 1 Mar in non-leap years
+        return years
     }
 }
