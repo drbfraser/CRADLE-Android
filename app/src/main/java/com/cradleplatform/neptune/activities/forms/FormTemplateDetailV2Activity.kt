@@ -39,13 +39,10 @@ class FormTemplateDetailV2Activity : AppCompatActivity() {
         val recyclerView: RecyclerView = findViewById(R.id.recycler_view)
         recyclerView.layoutManager = LinearLayoutManager(this)
         findViewById<View>(R.id.start_v2_form_button).setOnClickListener {
-            startActivity(
-                FormV2RenderingActivity.makeNewIntent(
-                    this,
-                    intent.getStringExtra(FormTemplateDetailV2ViewModel.EXTRA_TEMPLATE_ID)!!,
-                    intent.getStringExtra(FormTemplateListV2Activity.EXTRA_PATIENT_ID),
-                )
-            )
+            val state = viewModel.state.value as? FormTemplateDetailV2State.Success
+                ?: return@setOnClickListener
+            FormV2DraftChoiceDialog.show(this, state.template,
+                intent.getStringExtra(FormTemplateListV2Activity.EXTRA_PATIENT_ID), null)
         }
 
         lifecycleScope.launch {
@@ -60,6 +57,7 @@ class FormTemplateDetailV2Activity : AppCompatActivity() {
         val loadingIndicator: View = findViewById(R.id.loading_indicator)
         val errorText: TextView = findViewById(R.id.error_text)
 
+        findViewById<View>(R.id.start_v2_form_button).isEnabled = state is FormTemplateDetailV2State.Success
         recyclerView.visibility = View.GONE
         loadingIndicator.visibility = View.GONE
         errorText.visibility = View.GONE
