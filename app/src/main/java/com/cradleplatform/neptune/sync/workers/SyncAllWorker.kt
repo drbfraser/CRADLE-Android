@@ -454,7 +454,6 @@ class SyncAllWorker @AssistedInject constructor(
         if (formTemplateV2Result.networkResult !is NetworkResult.Success) {
             val error = applicationContext.getString(
                 R.string.sync_form_templates_failure,
-                "V2",
                 getResultErrorMessage(formTemplateV2Result.networkResult)
             )
             return Result.failure(workDataOf(RESULT_MESSAGE to error))

@@ -47,7 +47,7 @@ class FormTemplateV2Manager @Inject constructor(
                     }
                     val downloadedTemplate = templateResult.value
                     require(downloadedTemplate.id == summary.id && downloadedTemplate.questions != null) {
-                        "Incomplete V2 template response for ${summary.id}"
+                        "Incomplete form template response for ${summary.id}"
                     }
                     downloadedTemplates++
                     downloadedTemplate
@@ -103,7 +103,7 @@ class FormTemplateV2Manager @Inject constructor(
             val result = restApi.getFormTemplateV2(id)
             if (result is NetworkResult.Success) {
                 require(result.value.id == id && result.value.questions != null) {
-                    "Incomplete V2 template response for $id"
+                    "Incomplete form template response for $id"
                 }
                 // Only Sync replaces the catalog of templates available for new forms.
                 val completeTemplate = withLanguages(result.value)

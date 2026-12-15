@@ -29,7 +29,7 @@ class FormV2DraftTypeConverters {
     @TypeConverter
     fun jsonToFormTemplateV2(json: String): FormTemplateV2 =
         requireNotNull(gson.fromJson(json, FormTemplateV2::class.java)) {
-            "Missing V2 draft template"
+            "Missing draft template"
         }
 
     @TypeConverter
@@ -38,7 +38,7 @@ class FormV2DraftTypeConverters {
     @TypeConverter
     fun jsonToFormAnswersV2(json: String): List<FormAnswerV2> =
         requireNotNull(gson.fromJson<List<FormAnswerV2>>(json, formAnswersV2Type)) {
-            "Missing V2 draft answers"
+            "Missing draft answers"
         }
 
     companion object {

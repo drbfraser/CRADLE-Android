@@ -201,7 +201,7 @@ internal class FormV2SubmissionValidatorTest {
                 listOf(answer(AnswerV2.createDateAnswer("09:30")))
             ),
             "q1",
-            "TIME questions are not supported by the V2 submission API yet."
+            "Time-only answers cannot be submitted yet."
         )
     }
 

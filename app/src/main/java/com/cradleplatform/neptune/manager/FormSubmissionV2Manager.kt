@@ -34,7 +34,7 @@ class FormSubmissionV2Manager @Inject constructor(
         template: FormTemplateV2
     ): Unit = cacheMutex.withLock {
         require(submission.id == request.id && submission.patientId == request.patientId &&
-            submission.formTemplateId == template.id) { "Unexpected V2 submission response" }
+            submission.formTemplateId == template.id) { "Unexpected form submission response" }
         val questions = template.questions.orEmpty().associateBy { it.id }
         val answers = request.answers.map { answer ->
             val question = requireNotNull(questions[answer.questionId])
@@ -66,7 +66,7 @@ class FormSubmissionV2Manager @Inject constructor(
     ): Unit = cacheMutex.withLock {
         require(submission.id == request.id && submission.patientId == request.patientId &&
             submission.formTemplateId == template.id && submission.lang == request.lang &&
-            !submission.archived) { "Unexpected V2 submission response" }
+            !submission.archived) { "Unexpected form submission response" }
         val cachedSubmission = FormSubmissionV2(
             id = requireNotNull(submission.id),
             formTemplateId = submission.formTemplateId,
@@ -126,10 +126,10 @@ class FormSubmissionV2Manager @Inject constructor(
             val detail = restApi.getFormSubmissionV2(summary.id)
             if (detail !is NetworkResult.Success) return detail.cast()
             require(detail.value.id == summary.id && detail.value.patientId == patientId &&
-                detail.value.formTemplateId == summary.formTemplateId) { "Unexpected V2 submission response" }
+                detail.value.formTemplateId == summary.formTemplateId) { "Unexpected form submission response" }
             val template = templateManager.getTemplate(summary.formTemplateId)
             if (template !is NetworkResult.Success) return template.cast()
-            val answers = requireNotNull(detail.value.answers) { "Missing V2 submission answers" }
+            val answers = requireNotNull(detail.value.answers) { "Missing form submission answers" }
             if (!detail.value.archived) {
                 submissions.add(FormSubmissionV2Entity(summary.copy(
                     userId = detail.value.userId,

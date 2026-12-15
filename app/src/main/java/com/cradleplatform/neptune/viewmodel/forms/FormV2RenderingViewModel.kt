@@ -518,7 +518,7 @@ class FormV2RenderingViewModel @Inject constructor(
                             result.value.formTemplateId == existing.formTemplateId &&
                             !result.value.archived &&
                             (result.value.revision ?: 0) > expectedRevision) {
-                            "Unexpected V2 update response"
+                            "Unexpected form update response"
                         }
                         completeEditSubmission {
                             submissionManager.cacheSubmittedForm(result.value, request, template)
@@ -613,7 +613,7 @@ class FormV2RenderingViewModel @Inject constructor(
                             result.value.formTemplateId == conflict.request.formTemplateId &&
                             !result.value.archived &&
                             (result.value.revision ?: 0) > replacement.expectedRevision) {
-                            "Unexpected V2 update response"
+                            "Unexpected form update response"
                         }
                         completeEditSubmission {
                             submissionManager.cacheSubmittedForm(result.value, conflict.request, template)

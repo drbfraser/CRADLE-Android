@@ -68,7 +68,7 @@ object FormV2SubmissionValidator {
             if (question.questionType == QuestionTypeEnum.TIME) {
                 return FormV2SubmissionValidationResult.Error(
                     question.id,
-                    "TIME questions are not supported by the V2 submission API yet."
+                    "Time-only answers cannot be submitted yet."
                 )
             }
 
