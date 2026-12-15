@@ -1680,4 +1680,68 @@ internal class FormV2RenderingViewModelTest {
             QuestionTypeEnum.STRING, "Symptoms", emptyList(), 0
         )), revision
     )
+
+    private val ageMismatchBody = """{"description":"Age does not match date of birth"}""".toByteArray()
+
+    @Test
+    fun `server 422 on submit shows its message as a validation error and keeps the draft`() =
+        runTest(testDispatcher) {
+            coEvery { restApi.postFormSubmissionV2(any()) } returns NetworkResult.Failure(ageMismatchBody, 422)
+            val viewModel = createViewModel()
+            runCurrent()
+            viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Headache"))
+
+            viewModel.submitForm()
+            runCurrent()
+
+            assertEquals(
+                FormV2SubmissionState.ValidationError(null, "Age does not match date of birth"),
+                viewModel.submissionState.value
+            )
+            coVerify(exactly = 0) { draftDao.deleteDraft(any(), any()) }
+        }
+
+    @Test
+    fun `server 422 without a description still reports a server error`() = runTest(testDispatcher) {
+        coEvery { restApi.postFormSubmissionV2(any()) } returns
+            NetworkResult.Failure("not json".toByteArray(), 422)
+        val viewModel = createViewModel()
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Headache"))
+
+        viewModel.submitForm()
+        runCurrent()
+
+        assertEquals(FormV2SubmissionState.Error("Server error (422)"), viewModel.submissionState.value)
+        assertEquals(FormV2SubmissionErrorType.SERVER_ERROR, viewModel.submissionErrors.first())
+    }
+
+    @Test
+    fun `server 422 on an edit shows its message and keeps the edited answers`() = runTest(testDispatcher) {
+        coEvery { restApi.getFormSubmissionV2("submission-1") } returns
+            NetworkResult.Success(editableSubmission(), 200)
+        coEvery { restApi.putFormSubmissionV2(any(), any()) } returns NetworkResult.Failure(ageMismatchBody, 422)
+        val viewModel = createViewModel(editingSubmissionId = "submission-1")
+        runCurrent()
+        viewModel.answerState.setAnswer("q1", AnswerV2.createTextAnswer("Changed"))
+
+        viewModel.submitForm()
+        runCurrent()
+
+        assertEquals(
+            FormV2SubmissionState.ValidationError(null, "Age does not match date of birth"),
+            viewModel.submissionState.value
+        )
+        assertEquals("Changed", viewModel.answerState.getAnswer("q1")?.textAnswer)
+    }
+
+    @Test
+    fun `server validation message reads only a non-blank description`() {
+        assertEquals("Bad age", serverValidationMessage("""{"description":"Bad age"}""".toByteArray()))
+        assertEquals(null, serverValidationMessage("""{"description":"  "}""".toByteArray()))
+        assertEquals(null, serverValidationMessage("""{"message":"Bad age"}""".toByteArray()))
+        assertEquals(null, serverValidationMessage("invalid answers".toByteArray()))
+        assertEquals(null, serverValidationMessage(ByteArray(0)))
+        assertEquals(null, serverValidationMessage(null))
+    }
 }

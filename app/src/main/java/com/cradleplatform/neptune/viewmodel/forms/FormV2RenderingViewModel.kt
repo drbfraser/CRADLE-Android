@@ -482,7 +482,7 @@ class FormV2RenderingViewModel @Inject constructor(
             template,
             answers,
             timeZone = timeZone,
-            existingDateAnswers = existingEditDates(), 
+            existingDateAnswers = existingEditDates(),
             referenceSeconds = editingSubmission?.dateSubmitted
         )) {
             is FormV2SubmissionValidationResult.Success -> validation.answers
@@ -635,7 +635,7 @@ class FormV2RenderingViewModel @Inject constructor(
                                 TimeZone.getTimeZone(conflict.timeZoneId)
                             )
                         } else {
-                            reportEditHttpError(result.statusCode)
+                            reportEditHttpError(result.statusCode, result.body)
                         }
                     }
                     is NetworkResult.NetworkException -> throw result.cause
@@ -685,7 +685,14 @@ class FormV2RenderingViewModel @Inject constructor(
             _submissionState.value = FormV2SubmissionState.ValidationError(null, serverMessage)
             return
         }
-        _submissionState.value = FormV2SubmissionState.Error( /* unchanged when (...) */ )
+        _submissionState.value = FormV2SubmissionState.Error(
+            when (statusCode) {
+                401 -> "Your session has expired. Please log in again."
+                403 -> "You no longer have permission to update this form."
+                HTTP_NOT_FOUND -> "This form is no longer available for editing."
+                else -> "Server error ($statusCode)"
+            }
+        )
     }
 
     /** False permits a fresh POST only after a preflight GET explicitly returns 404. */
@@ -783,7 +790,7 @@ class FormV2RenderingViewModel @Inject constructor(
                         if (result.statusCode == HTTP_CONFLICT) {
                             verifyExistingSubmission(conflict.draftRequest, template, timeZone)
                         } else {
-                            reportHttpSubmissionError(result.statusCode)
+                            reportHttpSubmissionError(result.statusCode, result.body)
                         }
                     }
                     is NetworkResult.NetworkException -> throw result.cause
@@ -862,11 +869,15 @@ class FormV2RenderingViewModel @Inject constructor(
     private suspend fun reportHttpSubmissionError(statusCode: Int, body: ByteArray? = null) {
         val serverMessage = if (statusCode == HTTP_UNPROCESSABLE_ENTITY) serverValidationMessage(body) else null
         if (serverMessage != null) {
-            // Show validation error to user
+            // A validation failure: show it on the form, not in the server error dialog.
             _submissionState.value = FormV2SubmissionState.ValidationError(null, serverMessage)
             return
         }
-        val errorType = when (statusCode) { /* unchanged */ }
+        val errorType = when (statusCode) {
+            401 -> FormV2SubmissionErrorType.AUTH_ERROR
+            403 -> FormV2SubmissionErrorType.PERMISSION_ERROR
+            else -> FormV2SubmissionErrorType.SERVER_ERROR
+        }
         reportSubmissionError("Server error ($statusCode)", errorType)
     }
 
