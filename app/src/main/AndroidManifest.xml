@@ -30,11 +30,6 @@
             android:name=".activities.patients.EditPatientInfoActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity
-            android:name=".activities.forms.FormRenderingActivity"
-            android:windowSoftInputMode="adjustPan"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
-            android:exported="false" />
-        <activity
             android:name=".activities.forms.FormTemplateListV2Activity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="false" />
@@ -122,10 +117,6 @@
         <activity
             android:name=".activities.settings.SettingsActivity"
             android:label="Settings"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
-        <activity
-            android:name=".activities.forms.SavedFormsActivity"
-            android:label="Saved Forms"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity
             android:name=".activities.authentication.PinPassActivity"

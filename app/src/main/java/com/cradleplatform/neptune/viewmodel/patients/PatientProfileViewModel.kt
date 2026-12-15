@@ -5,13 +5,11 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cradleplatform.neptune.manager.AssessmentManager
-import com.cradleplatform.neptune.manager.FormResponseManager
 import com.cradleplatform.neptune.manager.PatientManager
 import com.cradleplatform.neptune.manager.ReadingManager
 import com.cradleplatform.neptune.manager.ReferralManager
 import com.cradleplatform.neptune.manager.WorkflowManager
 import com.cradleplatform.neptune.model.Assessment
-import com.cradleplatform.neptune.model.FormResponse
 import com.cradleplatform.neptune.model.Patient
 import com.cradleplatform.neptune.model.Reading
 import com.cradleplatform.neptune.model.Referral
@@ -30,7 +28,6 @@ class PatientProfileViewModel @Inject constructor(
     private val readingManager: ReadingManager,
     private val referralManager: ReferralManager,
     private val assessmentManager: AssessmentManager,
-    private val formResponseManager: FormResponseManager,
     private val formSubmissionV2Manager: FormSubmissionV2Manager,
     private val workflowManager: WorkflowManager
 ) : ViewModel() {
@@ -49,15 +46,6 @@ class PatientProfileViewModel @Inject constructor(
 
     private val _isLoading = MutableLiveData<Boolean>()
     val isLoading: LiveData<Boolean> = _isLoading
-
-    private val _savedFormCount = MutableLiveData<Int>()
-    val savedFormCount: LiveData<Int> = _savedFormCount
-
-    private val _submittedFormCount = MutableLiveData<Int>()
-    val submittedFormCount: LiveData<Int> = _submittedFormCount
-
-    private val _submittedForms = MutableLiveData<List<FormResponse>>()
-    val submittedForms: LiveData<List<FormResponse>> = _submittedForms
 
     private val _submittedFormsV2 = MutableLiveData<List<FormSubmissionV2>>()
     val submittedFormsV2: LiveData<List<FormSubmissionV2>> = _submittedFormsV2
@@ -122,10 +110,6 @@ class PatientProfileViewModel @Inject constructor(
         val assessments = assessmentManager.getAssessmentByPatientId(patientId)
         _assessments.postValue(assessments ?: emptyList())
 
-        // Load submitted forms
-        val submittedForms = formResponseManager.searchForSubmittedFormsByPatientId(patientId)
-        _submittedForms.postValue(submittedForms ?: emptyList())
-
         _workflowTemplates.postValue(workflowManager.getWorkflowTemplates())
 
         loadWorkflows(patientId)
@@ -156,18 +140,6 @@ class PatientProfileViewModel @Inject constructor(
                 _patient.postValue(updatedPatient)
                 loadPatientRelatedData(patient.id)
             }
-        }
-    }
-
-    /**
-     * Load form counts for the patient
-     */
-    fun loadFormCounts(patientId: String) {
-        viewModelScope.launch {
-            val savedCount = formResponseManager.searchForDraftFormsByPatientId(patientId)?.size ?: 0
-            val submittedCount = formResponseManager.searchForSubmittedFormsByPatientId(patientId)?.size ?: 0
-            _savedFormCount.postValue(savedCount)
-            _submittedFormCount.postValue(submittedCount)
         }
     }
 
