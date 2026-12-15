@@ -3,6 +3,8 @@ package com.cradleplatform.neptune.model
 import com.cradleplatform.neptune.utilities.jackson.JacksonMapper
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.UUID
 
@@ -20,6 +22,27 @@ class ReadingTests {
         val deserializedReading = JacksonMapper.readerForReading.readValue<Reading>(serverResponse)
 
         assertEquals(reading.userId, deserializedReading.userId)
+    }
+
+    @Test
+    fun `base is sent only for readings the server has seen`() {
+        val writer = JacksonMapper.writerForReading
+
+        val newReading = createTestReading()
+        assertFalse(writer.writeValueAsString(newReading).contains("\"base\""))
+
+        val editedReading = createTestReading().apply { lastServerUpdate = 1595640000L }
+        assertTrue(writer.writeValueAsString(editedReading).contains("\"base\":1595640000"))
+    }
+
+    @Test
+    fun `base is not read from the server response`() {
+        val reading = createTestReading().apply { lastServerUpdate = 1595640000L }
+        val serialized = JacksonMapper.writerForReading.writeValueAsString(reading)
+
+        val downloaded = JacksonMapper.readerForReading.readValue<Reading>(serialized)
+
+        assertNull(downloaded.lastServerUpdate)
     }
 
     private fun createTestReading(): Reading {

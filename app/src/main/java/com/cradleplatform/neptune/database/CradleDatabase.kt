@@ -33,7 +33,7 @@ import com.cradleplatform.neptune.model.Referral
 import com.cradleplatform.neptune.model.WorkflowInstance
 import com.cradleplatform.neptune.model.WorkflowTemplate
 
-const val CURRENT_DATABASE_VERSION = 11
+const val CURRENT_DATABASE_VERSION = 12
 
 /**
  * An interface for the local CRADLE database.
@@ -115,7 +115,8 @@ internal object Migrations {
     val ALL_MIGRATIONS: Array<Migration> by lazy {
         arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11
+            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
+            MIGRATION_11_12
         )
     }
 
@@ -417,6 +418,19 @@ internal object Migrations {
             database.execSQL("ALTER TABLE FormV2Draft_new RENAME TO FormV2Draft")
             database.execSQL(
                 "CREATE INDEX `index_FormV2Draft_patientId_updatedAt` ON FormV2Draft (`patientId`, `updatedAt`)"
+            )
+        }
+    }
+
+    /**
+     * Version 12: Track the server's lastEdited for readings so edits can be synced.
+     * Uploaded readings have the same lastEdited as the server, so it is copied over.
+     */
+    private val MIGRATION_11_12 = object : Migration(11, 12) {
+        override fun migrate(database: SupportSQLiteDatabase) {
+            database.execSQL("ALTER TABLE Reading ADD COLUMN `lastServerUpdate` INTEGER")
+            database.execSQL(
+                "UPDATE Reading SET lastServerUpdate = lastEdited WHERE isUploadedToServer = 1"
             )
         }
     }
