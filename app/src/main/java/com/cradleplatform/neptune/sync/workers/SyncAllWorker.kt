@@ -15,7 +15,6 @@ import com.cradleplatform.neptune.R
 import com.cradleplatform.neptune.database.CradleDatabase
 import com.cradleplatform.neptune.ext.Field
 import com.cradleplatform.neptune.http_sms_service.http.AssessmentSyncResult
-import com.cradleplatform.neptune.http_sms_service.http.FormResponseSyncResult
 import com.cradleplatform.neptune.http_sms_service.http.FormSyncResult
 import com.cradleplatform.neptune.http_sms_service.http.HealthFacilitySyncResult
 import com.cradleplatform.neptune.http_sms_service.http.NetworkResult
@@ -28,8 +27,6 @@ import com.cradleplatform.neptune.http_sms_service.http.SyncException
 import com.cradleplatform.neptune.http_sms_service.http.WorkflowInstanceSyncResult
 import com.cradleplatform.neptune.http_sms_service.http.WorkflowTemplateSyncResult
 import com.cradleplatform.neptune.manager.AssessmentManager
-import com.cradleplatform.neptune.manager.FormManager
-import com.cradleplatform.neptune.manager.FormResponseManager
 import com.cradleplatform.neptune.manager.FormTemplateV2Manager
 import com.cradleplatform.neptune.manager.FormSubmissionV2Manager
 import com.cradleplatform.neptune.manager.HealthFacilityManager
@@ -38,8 +35,6 @@ import com.cradleplatform.neptune.manager.ReadingManager
 import com.cradleplatform.neptune.manager.ReferralManager
 import com.cradleplatform.neptune.manager.WorkflowManager
 import com.cradleplatform.neptune.model.Assessment
-import com.cradleplatform.neptune.model.FormClassification
-import com.cradleplatform.neptune.model.FormResponse
 import com.cradleplatform.neptune.model.HealthFacility
 import com.cradleplatform.neptune.model.Patient
 import com.cradleplatform.neptune.model.Reading
@@ -78,8 +73,6 @@ class SyncAllWorker @AssistedInject constructor(
     private val referralManager: ReferralManager,
     private val assessmentManager: AssessmentManager,
     private val healthFacilityManager: HealthFacilityManager,
-    private val formManager: FormManager,
-    private val formResponseManager: FormResponseManager,
     private val formTemplateV2Manager: FormTemplateV2Manager,
     private val formSubmissionV2Manager: FormSubmissionV2Manager,
     private val workflowManager: WorkflowManager,
@@ -154,7 +147,6 @@ class SyncAllWorker @AssistedInject constructor(
         const val LAST_HEALTH_FACILITIES_SYNC = "lastSyncTimeHealthFacilities"
 
         /** SharedPreferences key for last time form responses were synced */
-        const val LAST_FORM_RESPONSE_SYNC = "lastSyncTimeFormResponses"
 
         /** SharedPreferences key for last time workflow templates were synced */
         const val LAST_WORKFLOW_TEMPLATE_SYNC = "lastSyncTimeWorkflowTemplates"
@@ -457,39 +449,14 @@ class SyncAllWorker @AssistedInject constructor(
             )
         }
 
-        val lastFormResponseSyncTime = BigInteger(
-            sharedPreferences.getString(LAST_FORM_RESPONSE_SYNC, LAST_SYNC_DEFAULT)!!
-        )
-        val formSyncStages = runFormSyncStages(
-            syncV2Templates = { syncFormTemplatesV2() },
-            syncV1Templates = { syncFormTemplates() },
-            syncFormResponses = { syncFormResponses(lastFormResponseSyncTime) }
-        )
-        val formTemplateV2Result = formSyncStages.v2Templates
+        val formTemplateV2Result = syncFormTemplatesV2()
         syncFormSubmissionsV2()
-        val formTemplateResult = formSyncStages.v1Templates
-        val formTemplateErrors = listOf(
-            "V1" to formTemplateResult.networkResult,
-            "V2" to formTemplateV2Result.networkResult
-        ).filter { (_, result) -> result !is NetworkResult.Success }
-            .map { (version, result) ->
-                applicationContext.getString(
-                    R.string.sync_form_templates_failure, version, getResultErrorMessage(result)
-                )
-            }
-
-        // A template download failure must not skip the record download.
-        val formResponseResult = formSyncStages.formResponses
-        if (formResponseResult.networkResult is NetworkResult.Success) {
-            sharedPreferences.edit(commit = true) {
-                putString(LAST_FORM_RESPONSE_SYNC, syncTimestampToSave.toString())
-            }
-        }
-        // Non-fatal: if form response sync fails, continue and log but don't fail the whole sync
-        if (formTemplateErrors.isNotEmpty()) {
-            return Result.failure(
-                workDataOf(RESULT_MESSAGE to formTemplateErrors.joinToString("\n"))
+        if (formTemplateV2Result.networkResult !is NetworkResult.Success) {
+            val error = applicationContext.getString(
+                R.string.sync_form_templates_failure,
+                getResultErrorMessage(formTemplateV2Result.networkResult)
             )
+            return Result.failure(workDataOf(RESULT_MESSAGE to error))
         }
 
         // Records that the server didn't accept. They stay unsent on this device, so tell the user.
@@ -510,7 +477,6 @@ class SyncAllWorker @AssistedInject constructor(
             readingResult,
             referralResult,
             assessmentResult,
-            formTemplateResult,
             formTemplateV2Result,
             workflowTemplateResult,
             workflowInstanceResult,
@@ -848,30 +814,6 @@ class SyncAllWorker @AssistedInject constructor(
         }
     }
 
-    private suspend fun syncFormTemplates(): FormSyncResult = withContext(Dispatchers.Default) {
-        val channel = Channel<FormClassification>()
-        launch {
-            try {
-                database.withTransaction {
-                    for (formClassification in channel) {
-                        formManager.addFormByClassification(formClassification)
-                    }
-                }
-            } catch (e: SyncException) {
-                Log.e(TAG, "Failed to add form template during Sync, with error:\n $e")
-            }
-            withContext(Dispatchers.Main) { Log.d(TAG, "form template sync job is done") }
-        }
-
-        restApi.getAllFormTemplates(channel, Protocol.HTTP) { current, total ->
-            reportProgress(
-                state = State.DOWNLOADING_HEALTH_FACILITIES,
-                progress = current,
-                total = total,
-            )
-        }
-    }
-
     private suspend fun syncFormSubmissionsV2() {
         setProgress(workDataOf(PROGRESS_CURRENT_STATE to State.DOWNLOADING_FORM_RESPONSES.name))
         for (patientId in patientManager.getSyncedPatientIds()) {
@@ -889,42 +831,6 @@ class SyncAllWorker @AssistedInject constructor(
                 state = State.DOWNLOADING_FORM_TEMPLATES,
                 progress = current,
                 total = total
-            )
-        }
-    }
-
-    private suspend fun syncFormResponses(
-        lastSyncTime: BigInteger
-    ): FormResponseSyncResult = withContext(Dispatchers.Default) {
-        setProgress(workDataOf(PROGRESS_CURRENT_STATE to State.DOWNLOADING_FORM_RESPONSES.name))
-
-        val channel = Channel<FormResponse>()
-        launch {
-            try {
-                database.withTransaction {
-                    // Replace all previously synced submitted forms with the fresh server data
-                    formResponseManager.deleteAllSubmittedForms()
-                    for (formResponse in channel) {
-                        formResponseManager.updateOrInsertIfNotExistsFormResponse(formResponse)
-                    }
-                }
-            } catch (e: SyncException) {
-                withContext(Dispatchers.Main) {
-                    Log.e(TAG, "form responses sync failed", e)
-                }
-            }
-            withContext(Dispatchers.Main) { Log.d(TAG, "form responses sync job done") }
-        }
-
-        restApi.syncFormResponses(
-            lastSyncTimestamp = lastSyncTime,
-            formResponseChannel = channel,
-            Protocol.HTTP
-        ) { current, total ->
-            reportProgress(
-                state = State.DOWNLOADING_FORM_RESPONSES,
-                progress = current,
-                total = total,
             )
         }
     }
@@ -981,7 +887,6 @@ class SyncAllWorker @AssistedInject constructor(
         readingSyncResult: ReadingSyncResult,
         referralSyncResult: ReferralSyncResult,
         assessmentSyncResult: AssessmentSyncResult,
-        formTemplateSyncResult: FormSyncResult,
         formTemplateV2SyncResult: FormSyncResult,
         workflowTemplateSyncResult: WorkflowTemplateSyncResult,
         workflowInstanceSyncResult: WorkflowInstanceSyncResult,
@@ -1021,10 +926,6 @@ class SyncAllWorker @AssistedInject constructor(
             R.string.sync_total_assessments_downloaded_s,
             assessmentSyncResult.totalAssessmentsDownloaded
         )
-        val totalFormsDownloaded = applicationContext.getString(
-            R.string.sync_total_form_templates_downloaded,
-            formTemplateSyncResult.totalFormClassDownloaded
-        )
         val totalFormsV2Downloaded = applicationContext.getString(
             R.string.sync_total_form_templates_v2_downloaded,
             formTemplateV2SyncResult.totalFormClassDownloaded
@@ -1060,7 +961,6 @@ class SyncAllWorker @AssistedInject constructor(
             $totalReferralsDownloaded
             $totalAssessmentsUploaded
             $totalAssessmentsDownloaded
-            $totalFormsDownloaded
             $totalFormsV2Downloaded
             $totalWorkflowTemplatesDownloaded
             $totalWorkflowInstancesUploaded

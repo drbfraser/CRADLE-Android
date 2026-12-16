@@ -29,12 +29,10 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.cradleplatform.neptune.R
 import com.cradleplatform.neptune.manager.AssessmentManager
-import com.cradleplatform.neptune.manager.FormResponseManager
 import com.cradleplatform.neptune.manager.PatientManager
 import com.cradleplatform.neptune.manager.ReadingManager
 import com.cradleplatform.neptune.manager.ReferralManager
 import com.cradleplatform.neptune.model.Assessment
-import com.cradleplatform.neptune.model.FormResponse
 import com.cradleplatform.neptune.model.Patient
 import com.cradleplatform.neptune.model.Reading
 import com.cradleplatform.neptune.model.Referral
@@ -43,14 +41,12 @@ import com.cradleplatform.neptune.model.WorkflowRow
 import com.cradleplatform.neptune.model.WorkflowTemplate
 import com.cradleplatform.neptune.utilities.SnackbarHelper
 import com.cradleplatform.neptune.utilities.Util
-import com.cradleplatform.neptune.activities.forms.FormSelectionActivity
 import com.cradleplatform.neptune.activities.forms.FormTemplateListV2Activity
 import com.cradleplatform.neptune.activities.newPatient.ReadingActivity
 import com.cradleplatform.neptune.activities.dashboard.DashBoardActivity.Companion.READING_ACTIVITY_DONE
 import com.cradleplatform.neptune.activities.newPatient.ReadingActivity.Companion.makeIntentForEditReading
 import com.cradleplatform.neptune.activities.newPatient.ReadingActivity.Companion.makeIntentForNewReadingExistingPatient
 import com.cradleplatform.neptune.activities.newPatient.ReadingActivity.Companion.makeIntentForRecheck
-import com.cradleplatform.neptune.activities.forms.SavedFormsActivity
 import com.cradleplatform.neptune.activities.forms.DraftFormsV2Activity
 import com.cradleplatform.neptune.activities.forms.SubmittedFormsV2Activity
 import com.cradleplatform.neptune.adapters.patients.ReadingRecyclerViewAdapter
@@ -100,7 +96,6 @@ open class PatientProfileActivity : AppCompatActivity() {
     protected var patientReadings: List<Reading> = emptyList()
     private var patientReferrals: List<Referral>? = null
     private var patientAssessments: List<Assessment>? = null
-    private var patientSubmittedForms: List<FormResponse> = emptyList()
     private var availableWorkflowTemplates: List<WorkflowTemplate> = emptyList()
     private var patientSubmittedFormsV2: List<FormSubmissionV2> = emptyList()
 
@@ -119,9 +114,6 @@ open class PatientProfileActivity : AppCompatActivity() {
 
     @Inject
     lateinit var assessmentManager: AssessmentManager
-
-    @Inject
-    lateinit var formResponseManager: FormResponseManager
 
     companion object {
         private const val EXTRA_PATIENT = "patient"
@@ -161,12 +153,6 @@ open class PatientProfileActivity : AppCompatActivity() {
                 setupBtnPregnancy(it)
                 setupSeeSubmittedFormsV2Button()
                 setupSeeDraftFormsV2Button()
-
-                // Setup form buttons when patient is loaded
-                lifecycleScope.launch {
-                    setupSeeSavedFormsButton()
-                    setupSeeSubmittedFormsButton()
-                }
             }
         }
 
@@ -191,11 +177,6 @@ open class PatientProfileActivity : AppCompatActivity() {
             if (patientReadings.isNotEmpty()) {
                 setupReadingsRecyclerView()
             }
-        }
-
-        viewModel.submittedForms.observe(this) { forms ->
-            patientSubmittedForms = forms
-            setupReadingsRecyclerView()
         }
 
         viewModel.submittedFormsV2.observe(this) { forms ->
@@ -301,12 +282,6 @@ open class PatientProfileActivity : AppCompatActivity() {
             R.id.create_form -> {
                 Toast.makeText(this, "Creating a new Form", Toast.LENGTH_SHORT).show()
                 createNewForm()
-                true
-            }
-
-            R.id.create_form_v2 -> {
-                Toast.makeText(this, "Creating a new Form", Toast.LENGTH_SHORT).show()
-                createNewFormV2()
                 true
             }
 
@@ -602,17 +577,6 @@ open class PatientProfileActivity : AppCompatActivity() {
 
     private fun createNewForm() {
         currPatient?.let { patient ->
-            val intent = FormSelectionActivity.makeIntentForPatientId(
-                this@PatientProfileActivity,
-                patient.id,
-                patient
-            )
-            startActivity(intent)
-        }
-    }
-
-    private fun createNewFormV2() {
-        currPatient?.let { patient ->
             startActivity(FormTemplateListV2Activity.makeIntent(this, patient.id))
         }
     }
@@ -635,43 +599,6 @@ open class PatientProfileActivity : AppCompatActivity() {
                 }
             } else {
                 createButton.isVisible = false
-            }
-        }
-    }
-
-    private suspend fun setupSeeSavedFormsButton() {
-        currPatient?.let { patient ->
-            val createFormButton = findViewById<Button>(R.id.seeSavedFormsButton)
-            val responsesForPatient = formResponseManager.searchForDraftFormsByPatientId(patient.id)
-            createFormButton.visibility =
-                if (!responsesForPatient.isNullOrEmpty()) View.VISIBLE else View.GONE
-            createFormButton.setOnClickListener {
-                val intent = SavedFormsActivity.makeIntent(
-                    this@PatientProfileActivity,
-                    patient.id,
-                    patient,
-                    true,
-                )
-                startActivity(intent)
-            }
-        }
-    }
-
-    private suspend fun setupSeeSubmittedFormsButton() {
-        currPatient?.let { patient ->
-            val createFormButton = findViewById<Button>(R.id.seeSubmittedFormsButton)
-            val responsesForPatient =
-                formResponseManager.searchForSubmittedFormsByPatientId(patient.id)
-            createFormButton.visibility =
-                if (!responsesForPatient.isNullOrEmpty()) View.VISIBLE else View.GONE
-            createFormButton.setOnClickListener {
-                val intent = SavedFormsActivity.makeIntent(
-                    this@PatientProfileActivity,
-                    patient.id,
-                    patient,
-                    false,
-                )
-                startActivity(intent)
             }
         }
     }
@@ -721,7 +648,6 @@ open class PatientProfileActivity : AppCompatActivity() {
             combinedList.addAll(patientReferrals!!.map { i -> i })
         if (patientAssessments != null)
             combinedList.addAll(patientAssessments!!.map { i -> i })
-        combinedList.addAll(patientSubmittedForms)
         combinedList.addAll(patientSubmittedFormsV2)
 
         combinedList.sortWith(
@@ -730,7 +656,6 @@ open class PatientProfileActivity : AppCompatActivity() {
                     is Reading -> it.dateTaken
                     is Referral -> it.dateReferred
                     is Assessment -> it.dateAssessed
-                    is FormResponse -> it.dateEdited / 1000
                     is FormSubmissionV2 -> it.lastEdited
                     else -> Integer.MAX_VALUE.toLong()
                 }

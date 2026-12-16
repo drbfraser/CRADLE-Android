@@ -6,8 +6,6 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.cradleplatform.neptune.database.CradleDatabase
 import com.cradleplatform.neptune.database.daos.AssessmentDao
-import com.cradleplatform.neptune.database.daos.FormClassificationDao
-import com.cradleplatform.neptune.database.daos.FormResponseDao
 import com.cradleplatform.neptune.database.daos.FormSubmissionV2Dao
 import com.cradleplatform.neptune.database.daos.FormV2DraftDao
 import com.cradleplatform.neptune.database.daos.FormTemplateV2Dao
@@ -24,8 +22,6 @@ import com.cradleplatform.neptune.http_sms_service.sms.SMSSender
 import com.cradleplatform.neptune.http_sms_service.sms.SmsStateReporter
 import com.cradleplatform.neptune.http_sms_service.sms.utils.SMSDataProcessor
 import com.cradleplatform.neptune.manager.AssessmentManager
-import com.cradleplatform.neptune.manager.FormManager
-import com.cradleplatform.neptune.manager.FormResponseManager
 import com.cradleplatform.neptune.manager.HealthFacilityManager
 import com.cradleplatform.neptune.manager.PatientManager
 import com.cradleplatform.neptune.manager.ReadingManager
@@ -85,24 +81,10 @@ class DataModule {
 
     @Provides
     @Singleton
-    fun provideFormManager(
-        restApi: RestApi,
-        formClassificationDao: FormClassificationDao
-    ) = FormManager(restApi, formClassificationDao)
-
-    @Provides
-    @Singleton
     fun provideWorkflowManager(
         workflowInstanceDao: WorkflowInstanceDao,
         workflowTemplateDao: WorkflowTemplateDao
     ) = WorkflowManager(workflowInstanceDao, workflowTemplateDao)
-
-    @Provides
-    @Singleton
-    fun provideFormResponseManager(
-        formResponseDao: FormResponseDao,
-        formClassificationDao: FormClassificationDao
-    ) = FormResponseManager(formResponseDao, formClassificationDao)
 
     @Provides
     @Singleton
@@ -131,14 +113,6 @@ class DataModule {
     @Provides
     fun provideWorkflowTemplateDao(database: CradleDatabase): WorkflowTemplateDao =
         database.workflowTemplateDao()
-
-    @Provides
-    fun provideFormClassificationDao(database: CradleDatabase): FormClassificationDao =
-        database.formClassificationDao()
-
-    @Provides
-    fun provideFormResponseDao(database: CradleDatabase): FormResponseDao =
-        database.formResponseDao()
 
     @Provides
     fun provideFormSubmissionV2Dao(database: CradleDatabase): FormSubmissionV2Dao = database.formSubmissionV2Dao()

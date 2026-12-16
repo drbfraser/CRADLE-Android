@@ -27,12 +27,6 @@ class UrlManager @Inject constructor(val settings: Settings) {
         get() = "$base/user/auth/refresh_token"
 
     /**
-     * Endpoint for submitting the form.
-     */
-    val uploadFormResponse: String
-        get() = "$base/forms/responses"
-
-    /**
      * Endpoint for retrieving health facility information.
      */
     val healthFacilities: String
@@ -52,12 +46,6 @@ class UrlManager @Inject constructor(val settings: Settings) {
 
     val getAllAssessments: String
         get() = "$base/mobile/assessments"
-
-    /**
-     * Endpoint for getting All FormTemplates and it's classifications as summaries
-     */
-    val getAllFormsAsSummary: String
-        get() = "$base/forms/classifications/summary"
 
     /**
      * V2 endpoint for creating a form submission.
@@ -85,7 +73,6 @@ class UrlManager @Inject constructor(val settings: Settings) {
 
     /**
      * V2 endpoint for getting the most recent non-archived template per classification
-     * (V2 equivalent of [getAllFormsAsSummary]).
      */
     val formsV2ClassificationsSummary: String
         get() = "$base/forms/v2/classifications/summary"
@@ -210,9 +197,6 @@ class UrlManager @Inject constructor(val settings: Settings) {
 
     fun getAssessmentsSync(lastSyncTimestamp: BigInteger): String =
         "$base/sync/assessments?since=$lastSyncTimestamp"
-
-    fun getFormResponsesSync(lastSyncTimestamp: BigInteger): String =
-        "$base/sync/forms?since=$lastSyncTimestamp"
 
     fun getWorkflowTemplatesSync(lastSyncTimestamp: BigInteger): String =
         "$base/sync/workflow_templates?since=$lastSyncTimestamp"

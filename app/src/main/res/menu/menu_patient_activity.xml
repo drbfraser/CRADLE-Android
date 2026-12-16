@@ -9,15 +9,7 @@
     <item android:id= "@+id/create_reading"
         android:title="@string/create_new_reading"
         app:showAsAction="never"/>
-
-
     <item android:id= "@+id/create_form"
         android:title="@string/create_new_form"
         app:showAsAction="never"/>
-
-    <item android:id="@+id/create_form_v2"
-        android:title="@string/create_new_form_v2"
-        app:showAsAction="never"/>
-
-
 </menu>

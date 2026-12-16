@@ -46,11 +46,6 @@ data class FormSyncResult(
     val totalFormClassDownloaded: Int
 )
 
-data class FormResponseSyncResult(
-    val networkResult: NetworkResult<Unit>,
-    val totalFormResponsesDownloaded: Int
-)
-
 data class WorkflowTemplateSyncResult(
     val networkResult: NetworkResult<Unit>,
     var totalWorkflowTemplatesDownloaded: Int

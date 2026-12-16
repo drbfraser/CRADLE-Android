@@ -80,7 +80,7 @@ data class VisibleConditionV2(
     @SerializedName("answers") val answers: AnswerV2,
 ) : Serializable
 
-/** Replaces V1's McOption int mcId with a stable stringId. */
+/** An option with a stable ID and translated labels. */
 data class MCOptionV2(
     @SerializedName("stringId") val stringId: String?,
     @SerializedName("translations") val translations: MultiLangText,

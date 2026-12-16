@@ -25,12 +25,9 @@ import com.cradleplatform.neptune.model.Assessment
 import com.cradleplatform.neptune.model.CreateFormSubmissionRequestV2
 import com.cradleplatform.neptune.model.DeletedPatientsResponse
 import com.cradleplatform.neptune.model.FormAnswerV2
-import com.cradleplatform.neptune.model.FormClassification
-import com.cradleplatform.neptune.model.FormResponse
 import com.cradleplatform.neptune.model.FormSubmissionV2
 import com.cradleplatform.neptune.model.PatientFormSubmissionsV2Response
 import com.cradleplatform.neptune.model.FormSubmissionWithAnswersV2
-import com.cradleplatform.neptune.model.FormTemplate
 import com.cradleplatform.neptune.model.FormTemplateListV2Response
 import com.cradleplatform.neptune.model.FormTemplateLanguagesV2Response
 import com.cradleplatform.neptune.model.FormTemplateV2
@@ -997,43 +994,6 @@ class RestApi(
                     inputStreamReader = { input ->
                         JacksonMapper.readerForPatientAndReferrals.readValue(input)
                     },
-                )
-            }
-
-            Protocol.SMS -> {
-                handleSmsRequest(
-                    method = method,
-                    url = url,
-                    body = body,
-                )
-            }
-        }
-    }
-
-    /**
-     * Uploads form template with user's answers
-     **
-     * @param mFormTemplate : the form object to upload
-     * @param protocol the protocol being used for transmission over the network
-     * @return whether the request was successful or not
-     */
-    suspend fun postFormResponse(
-        mFormResponse: FormResponse,
-        protocol: Protocol
-    ): NetworkResult<Unit> = withContext(IO) {
-        val gson = GsonBuilder().excludeFieldsWithoutExposeAnnotation().create()
-        val body = gson.toJson(mFormResponse).toByteArray()
-        val method = Http.Method.POST
-        val url = urlManager.uploadFormResponse
-
-        when (protocol) {
-            Protocol.HTTP -> {
-                http.makeRequest(
-                    method = method,
-                    url = url,
-                    headers = makeAuthorizationHeader(),
-                    requestBody = buildJsonRequestBody(body),
-                    inputStreamReader = {},
                 )
             }
 
@@ -2476,200 +2436,6 @@ class RestApi(
         HealthFacilitySyncResult(result, totalHealthFacilitiesDownloaded)
     }
 
-    /**
-     * Get all [FormTemplate]s from the server.
-     * The parsed results will be sent in the resulting [formChannel].
-     *
-     * [formChannel] will be failed (see [SendChannel.close]) if [Failure] or
-     * [NetworkException] is returned, so using any of the Channels can result in a [SyncException]
-     * that should be caught by anything handling the Channels.
-     *
-     * @return A [FormSyncResult] containing [Success] if the parsing succeeds,
-     * otherwise a [Failure] or [NetworkException] if parsing or the connection fail,
-     * with a number [FormSyncResult.totalFormsDownloaded] indicating
-     * how many form templates are downloaded in total
-     */
-    suspend fun getAllFormTemplates(
-        formChannel: SendChannel<FormClassification>,
-        protocol: Protocol,
-        reportProgressBlock: suspend (Int, Int) -> Unit
-    ): FormSyncResult = withContext(IO) {
-        val method = Http.Method.GET
-        val url = urlManager.getAllFormsAsSummary
-
-        var totalClassifications = 0
-
-        val result = when (protocol) {
-            Protocol.HTTP -> {
-                var failedParse = false
-                http.makeRequest(method = method,
-                    url = url,
-                    headers = makeAuthorizationHeader(),
-                    inputStreamReader = { inputStream ->
-
-                        try {
-                            // Create Gson instance with custom deserializer
-                            val customGson = GsonBuilder().registerTypeAdapter(
-                                FormClassification::class.java,
-                                FormClassification.DeserializerFromFormTemplateStream()
-                            ).create()
-
-                            val reader = customGson.newJsonReader(inputStream.bufferedReader())
-                            reader.beginArray()
-                            while (reader.hasNext()) {
-                                val form = customGson.fromJson<FormClassification>(
-                                    reader, FormClassification::class.java
-                                )
-                                formChannel.send(form)
-                                totalClassifications++
-                                reportProgressBlock(totalClassifications, totalClassifications)
-                            }
-                            reader.endArray()
-                            reader.close()
-                        } catch (e: Exception) {
-                            Log.e(TAG, e.toString())
-                            failedParse = true
-                        }
-                    }).also {
-                    if (it is NetworkResult.Success) {
-                        if (failedParse) {
-                            formChannel.close(SyncException("failed to parse all FormTemplates"))
-                        } else {
-                            formChannel.close()
-                        }
-                    } else {
-                        formChannel.close(SyncException("failed to download all FormTemplates"))
-                    }
-                }
-            }
-
-            Protocol.SMS -> {
-                try {
-                    val networkResult = handleSmsRequest<List<FormClassification>>(
-                        method = method,
-                        url = url,
-                    )
-
-                    val newNetworkResult: NetworkResult<Unit> = when (networkResult) {
-                        is NetworkResult.Success -> {
-                            for (formClassification in networkResult.value) {
-                                totalClassifications++
-                                formChannel.send(formClassification)
-                            }
-                            NetworkResult.Success(
-                                Unit, networkResult.statusCode
-                            )
-                        }
-
-                        is NetworkResult.Failure -> {
-                            formChannel.close(SyncException("failed to download all associated form classifications"))
-                            NetworkResult.Failure(
-                                networkResult.body, networkResult.statusCode
-                            )
-                        }
-
-                        is NetworkResult.NetworkException -> {
-                            formChannel.close(SyncException("failed to download all associated form classifications"))
-                            NetworkResult.NetworkException(networkResult.cause)
-                        }
-                    }
-
-                    newNetworkResult
-                } catch (e: Exception) {
-                    val syncException =
-                        SyncException("failed to parse all associated form classifications")
-
-                    formChannel.close(syncException)
-
-                    NetworkResult.NetworkException(syncException)
-                }
-            }
-        }
-
-        FormSyncResult(result, totalClassifications)
-    }
-
-    /**
-     * Downloads all submitted form responses for the user's patients since [lastSyncTimestamp].
-     * Parses each item into a [FormResponse] using a stub [FormTemplate] and sends it to
-     * [formResponseChannel]. Deletes all previously synced (submitted) form responses before
-     * inserting, so the local DB always reflects the server state.
-     */
-    suspend fun syncFormResponses(
-        lastSyncTimestamp: BigInteger,
-        formResponseChannel: SendChannel<FormResponse>,
-        protocol: Protocol,
-        reportProgressBlock: suspend (Int, Int) -> Unit
-    ): FormResponseSyncResult = withContext(IO) {
-        val url = urlManager.getFormResponsesSync(lastSyncTimestamp)
-        var totalDownloaded = 0
-
-        val result = when (protocol) {
-            Protocol.HTTP -> {
-                var failedParse = false
-                http.makeRequest(
-                    method = Http.Method.GET,
-                    url = url,
-                    headers = makeAuthorizationHeader(),
-                    inputStreamReader = { inputStream ->
-                        try {
-                            val gson = Gson()
-                            val reader = gson.newJsonReader(inputStream.bufferedReader())
-                            reader.beginArray()
-                            while (reader.hasNext()) {
-                                val item = gson.fromJson<FormResponseSyncItem>(reader, FormResponseSyncItem::class.java)
-                                val stubTemplate = FormTemplate(
-                                    id = item.formClassificationId,
-                                    version = "1",
-                                    archived = false,
-                                    dateCreated = item.dateCreated,
-                                    formClassId = item.formClassificationId,
-                                    formClassName = item.classificationName,
-                                    questions = emptyList()
-                                )
-                                val formResponse = FormResponse(
-                                    patientId = item.patientId,
-                                    formTemplate = stubTemplate,
-                                    language = item.language,
-                                    answers = emptyMap(),
-                                    saveResponseToSendLater = false
-                                )
-                                // Server timestamps are in seconds; dateEdited is stored in ms
-                                formResponse.dateEdited = item.lastEdited * 1000L
-                                formResponseChannel.send(formResponse)
-                                totalDownloaded++
-                                reportProgressBlock(totalDownloaded, totalDownloaded)
-                            }
-                            reader.endArray()
-                            reader.close()
-                        } catch (e: Exception) {
-                            Log.e(TAG, "syncFormResponses parse error: $e")
-                            failedParse = true
-                        }
-                    }
-                ).also {
-                    if (it is NetworkResult.Success) {
-                        if (failedParse) {
-                            formResponseChannel.close(
-                                SyncException("form responses sync response parsing had failure(s)")
-                            )
-                        } else {
-                            formResponseChannel.close()
-                        }
-                    } else {
-                        formResponseChannel.close(SyncException("form responses download wasn't successful"))
-                    }
-                }
-            }
-            Protocol.SMS -> {
-                formResponseChannel.close(SyncException("SMS protocol not supported for form responses sync"))
-                NetworkResult.NetworkException(SyncException("SMS protocol not supported for form responses sync"))
-            }
-        }
-
-        FormResponseSyncResult(result, totalDownloaded)
-    }
-
     suspend fun syncWorkflowTemplates(
         lastSyncTimestamp: BigInteger,
         workflowTemplateChannel: SendChannel<WorkflowTemplate>,
@@ -2796,22 +2562,6 @@ class RestApi(
             errors
         )
     }
-
-    private data class FormResponseSyncItem(
-        @com.google.gson.annotations.SerializedName("patient_id") val patientId: String,
-        @com.google.gson.annotations.SerializedName("form_classification_id") val formClassificationId: String,
-        @com.google.gson.annotations.SerializedName("lang") val language: String,
-        @com.google.gson.annotations.SerializedName("last_edited") val lastEdited: Long,
-        @com.google.gson.annotations.SerializedName("date_created") val dateCreated: Long,
-        @com.google.gson.annotations.SerializedName("classification")
-        val classification: FormResponseSyncClassification?
-    ) {
-        val classificationName: String? get() = classification?.name
-    }
-
-    private data class FormResponseSyncClassification(
-        @com.google.gson.annotations.SerializedName("name") val name: String?
-    )
 
     /**
      * Decodes the payload of the access token JWT and extracts the expiry claim (exp).

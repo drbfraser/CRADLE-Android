@@ -1,13 +1,11 @@
 package com.cradleplatform.neptune.adapters.patients;
 
 import android.content.Context;
-import android.graphics.Typeface;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -16,12 +14,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.cradleplatform.neptune.R;
 import com.cradleplatform.neptune.model.Assessment;
-import com.cradleplatform.neptune.model.Answer;
-import com.cradleplatform.neptune.model.FormResponse;
 import com.cradleplatform.neptune.model.FormSubmissionV2;
-import com.cradleplatform.neptune.model.McOption;
-import com.cradleplatform.neptune.model.QuestionResponse;
-import com.cradleplatform.neptune.model.QuestionTypeEnum;
 import com.cradleplatform.neptune.model.Reading;
 import com.cradleplatform.neptune.model.ReadingAnalysis;
 import com.cradleplatform.neptune.model.Referral;
@@ -41,7 +34,6 @@ public class ReadingRecyclerViewAdapter extends RecyclerView.Adapter<ReadingRecy
     private final static int REFERRAL_CANCELLED = 5;
     private final static int REFERRAL_ASSESSED = 6;
     private final static int ASSESSMENT_VIEW = 7;
-    private final static int FORM_VIEW = 8;
     private final static int FORM_V2_VIEW = 9;
     private List<?> combinedList;
     private RecyclerView recyclerView;
@@ -73,7 +65,6 @@ public class ReadingRecyclerViewAdapter extends RecyclerView.Adapter<ReadingRecy
                 v = LayoutInflater.from(viewGroup.getContext())
                         .inflate(R.layout.referral_assessed_card, viewGroup, false);
                 break;
-            case FORM_VIEW:
             case FORM_V2_VIEW:
                 v = LayoutInflater.from(viewGroup.getContext())
                         .inflate(R.layout.form_response_card, viewGroup, false);
@@ -100,8 +91,6 @@ public class ReadingRecyclerViewAdapter extends RecyclerView.Adapter<ReadingRecy
                     return REFERRAL_CANCELLED;
                 else
                     return REFERRAL_PENDING;
-            case "com.cradleplatform.neptune.model.FormResponse":
-                return FORM_VIEW;
             case "com.cradleplatform.neptune.model.FormSubmissionV2":
                 return FORM_V2_VIEW;
             default:
@@ -157,51 +146,6 @@ public class ReadingRecyclerViewAdapter extends RecyclerView.Adapter<ReadingRecy
                         onClickFormV2Listener.onClick(form);
                     }
                 });
-                break;
-            case FORM_VIEW:
-                FormResponse currFormResponse = (FormResponse) combinedList.get(i);
-                myViewHolder.formName.setText(currFormResponse.getFormClassificationName());
-                myViewHolder.formDate.setText(DateUtil.getConciseDateString(currFormResponse.getDateEdited() / 1000, false));
-
-                LinearLayout container = myViewHolder.formResponseFieldsContainer;
-                container.removeAllViews();
-                Context ctx = myViewHolder.itemView.getContext();
-                int dp4 = Math.round(4 * ctx.getResources().getDisplayMetrics().density);
-
-                for (QuestionResponse qr : currFormResponse.getQuestionResponses()) {
-                    if (qr.getQuestionType() == QuestionTypeEnum.CATEGORY) continue;
-                    String answerText = getAnswerText(qr);
-                    if (answerText.isEmpty()) continue;
-
-                    LinearLayout row = new LinearLayout(ctx);
-                    row.setOrientation(LinearLayout.HORIZONTAL);
-                    LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    );
-                    rowParams.topMargin = dp4;
-                    row.setLayoutParams(rowParams);
-
-                    TextView label = new TextView(ctx);
-                    label.setText(qr.getLanguageSpecificText() + ": ");
-                    label.setTextColor(0xFF000000);
-                    label.setTypeface(null, Typeface.BOLD);
-                    label.setLayoutParams(new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ));
-
-                    TextView value = new TextView(ctx);
-                    value.setText(answerText);
-                    value.setTextColor(0xFF000000);
-                    value.setLayoutParams(new LinearLayout.LayoutParams(
-                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-                    ));
-
-                    row.addView(label);
-                    row.addView(value);
-                    container.addView(row);
-                }
                 break;
             case READING_VIEW:
                 Reading currReading = (Reading) combinedList.get(i);
@@ -308,31 +252,6 @@ public class ReadingRecyclerViewAdapter extends RecyclerView.Adapter<ReadingRecy
 
     }
 
-    private String getAnswerText(QuestionResponse qr) {
-        Answer answer = qr.getAnswers();
-        if (answer == null) return "";
-        if (answer.getNumericAnswer() != null) {
-            return answer.getNumericAnswer().toString();
-        }
-        if (answer.getTextAnswer() != null && !answer.getTextAnswer().isEmpty()) {
-            return answer.getTextAnswer();
-        }
-        if (answer.getMcIdArrayAnswer() != null && !answer.getMcIdArrayAnswer().isEmpty()) {
-            List<McOption> options = qr.getMcOptions();
-            StringBuilder sb = new StringBuilder();
-            for (int mcId : answer.getMcIdArrayAnswer()) {
-                for (McOption opt : options) {
-                    if (opt.getMcId() != null && opt.getMcId() == mcId && opt.getOpt() != null) {
-                        if (sb.length() > 0) sb.append(", ");
-                        sb.append(opt.getOpt());
-                    }
-                }
-            }
-            return sb.toString();
-        }
-        return "";
-    }
-
     private void setVisibilityForImageAndText(View v, int imageViewId, int textViewId, boolean show) {
         ImageView iv = v.findViewById(imageViewId);
         iv.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -393,7 +312,6 @@ public class ReadingRecyclerViewAdapter extends RecyclerView.Adapter<ReadingRecy
                 assessmentDate, assessedBy, investigateAndResults,
                 finalDiagnosis, treatmentOp, medication,
                 followUp, formName, formDate, formTitle;
-        LinearLayout formResponseFieldsContainer;
         ImageView trafficLight, arrow;
         Button retakeVitalButton;
         View view;
@@ -426,7 +344,6 @@ public class ReadingRecyclerViewAdapter extends RecyclerView.Adapter<ReadingRecy
             formName = v.findViewById(R.id.formResponseNameTxt);
             formTitle = v.findViewById(R.id.formResponseTitle);
             formDate = v.findViewById(R.id.formResponseDateTxt);
-            formResponseFieldsContainer = v.findViewById(R.id.formResponseFieldsContainer);
         }
     }
 }

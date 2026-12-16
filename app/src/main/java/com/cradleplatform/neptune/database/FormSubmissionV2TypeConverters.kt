@@ -14,7 +14,7 @@ class FormSubmissionV2TypeConverters {
     @TypeConverter
     fun jsonToSubmissionAnswersV2(json: String): List<AnswerWithQuestionV2> =
         requireNotNull(gson.fromJson<List<AnswerWithQuestionV2>>(json, answersType)) {
-            "Missing V2 submission answers"
+            "Missing form submission answers"
         }
 
     companion object {
