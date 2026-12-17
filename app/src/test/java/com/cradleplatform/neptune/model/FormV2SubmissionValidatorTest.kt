@@ -316,4 +316,127 @@ internal class FormV2SubmissionValidatorTest {
     private fun assertError(result: FormV2SubmissionValidationResult, questionId: String?, message: String) {
         assertEquals(FormV2SubmissionValidationResult.Error(questionId, message), result)
     }
+
+    private val ageRule = ValidationRuleV2(
+        type = "AGE_MATCHES_DATE",
+        otherUserQuestionId = "patient_dob",
+        tolerance = 0,
+        message = "Age does not match date of birth",
+    )
+
+    private fun validateIntake(
+        age: Number?,
+        dob: String?,
+        rules: List<ValidationRuleV2>? = listOf(ageRule),
+        referenceSeconds: Long? = null,
+        onlyQuestionId: String? = null,
+        required: Boolean = true,
+        existingDateAnswers: Map<String, String> = emptyMap(),
+    ) = FormV2SubmissionValidator.validate(
+        FormTemplateV2(
+            id = "template-1",
+            version = 1,
+            classification = FormClassificationV2("class-1", mapOf("english" to "Patient Intake"), null),
+            dateCreated = 1700000000L,
+            questions = listOf(
+                question("age", QuestionTypeEnum.INTEGER).copy(
+                    userQuestionId = "patient_age", validationRules = rules, required = required, order = 0
+                ),
+                question("dob", QuestionTypeEnum.DATE).copy(
+                    userQuestionId = "patient_dob", required = required, order = 1
+                ),
+            ),
+        ),
+        listOfNotNull(
+            age?.let { FormAnswerV2(questionId = "age", answer = AnswerV2.createNumericAnswer(it)) },
+            dob?.let { FormAnswerV2(questionId = "dob", answer = AnswerV2.createDateAnswer(it)) },
+        ),
+        nowSeconds = nowSeconds,
+        timeZone = utc,
+        existingDateAnswers = existingDateAnswers,
+        onlyQuestionId = onlyQuestionId,
+        referenceSeconds = referenceSeconds,
+    )
+
+    private fun assertAgeMismatch(result: FormV2SubmissionValidationResult) =
+        assertError(result, "age", "Age does not match date of birth")
+
+    @Test
+    fun `age must equal whole years since date of birth around the birthday`() {
+        // The 20th birthday is tomorrow: still 19.
+        success(validateIntake(19, "2006-10-07"))
+        assertAgeMismatch(validateIntake(20, "2006-10-07"))
+        // The 20th birthday is today.
+        success(validateIntake(20, "2006-10-06"))
+        assertAgeMismatch(validateIntake(19, "2006-10-06"))
+        // The 20th birthday was yesterday.
+        success(validateIntake(20, "2006-10-05"))
+        assertAgeMismatch(validateIntake(21, "2006-10-05"))
+    }
+
+    @Test
+    fun `age 20 with a date of birth of yesterday is rejected`() {
+        assertAgeMismatch(validateIntake(20, "2026-10-05"))
+        success(validateIntake(0, "2026-10-05"))
+    }
+
+    @Test
+    fun `without a rule message the default message matches the server`() {
+        assertError(
+            validateIntake(20, "2026-10-05", rules = listOf(ageRule.copy(message = null))),
+            "age", "Age 20 does not match date of birth (expected 0)."
+        )
+    }
+
+    @Test
+    fun `a 29 February birthday is reached on 1 March in non-leap years`() {
+        val feb28 = 1740744000L // 2025-02-28 12:00 UTC
+        val mar1 = 1740830400L // 2025-03-01 12:00 UTC
+        success(validateIntake(20, "2004-02-29", referenceSeconds = feb28))
+        assertAgeMismatch(validateIntake(21, "2004-02-29", referenceSeconds = feb28))
+        success(validateIntake(21, "2004-02-29", referenceSeconds = mar1))
+    }
+
+    @Test
+    fun `the rule is skipped when either answer is missing`() {
+        success(validateIntake(20, null, required = false))
+        success(validateIntake(null, "2026-10-05", required = false))
+    }
+
+    @Test
+    fun `tolerance allows a difference of that many years`() {
+        val lenient = listOf(ageRule.copy(tolerance = 1))
+        // Expected age is 19.
+        success(validateIntake(18, "2006-10-07", rules = lenient))
+        success(validateIntake(20, "2006-10-07", rules = lenient))
+        assertAgeMismatch(validateIntake(21, "2006-10-07", rules = lenient))
+    }
+
+    @Test
+    fun `edits compare against the original submission time instead of now`() {
+        val submittedSeconds = 1759752000L // 2025-10-06 12:00 UTC, a year before now
+        success(validateIntake(19, "2006-10-06", referenceSeconds = submittedSeconds))
+        assertAgeMismatch(validateIntake(19, "2006-10-06"))
+    }
+
+    @Test
+    fun `unchanged server dates in Unix seconds are checked by the rule`() {
+        val dob = "1160092800" // 2006-10-06 00:00 UTC
+        val existing = mapOf("dob" to dob)
+        success(validateIntake(20, dob, existingDateAnswers = existing))
+        assertAgeMismatch(validateIntake(21, dob, existingDateAnswers = existing))
+    }
+
+    @Test
+    fun `rechecking only the age question still compares it with the date of birth`() {
+        assertAgeMismatch(validateIntake(20, "2026-10-05", onlyQuestionId = "age"))
+        success(validateIntake(0, "2026-10-05", onlyQuestionId = "age"))
+    }
+
+    @Test
+    fun `templates without rules and unknown rule types do not block submission`() {
+        success(validateIntake(20, "2026-10-05", rules = null))
+        success(validateIntake(20, "2026-10-05", rules = emptyList()))
+        success(validateIntake(20, "2026-10-05", rules = listOf(ageRule.copy(type = "SOME_FUTURE_RULE"))))
+    }
 }

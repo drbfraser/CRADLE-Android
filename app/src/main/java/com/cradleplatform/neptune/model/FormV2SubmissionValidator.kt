@@ -2,6 +2,7 @@ package com.cradleplatform.neptune.model
 
 import java.util.Calendar
 import java.util.TimeZone
+import kotlin.math.abs
 
 sealed class FormV2SubmissionValidationResult {
     data class Success(val answers: List<FormAnswerV2>) : FormV2SubmissionValidationResult()
@@ -9,6 +10,7 @@ sealed class FormV2SubmissionValidationResult {
 }
 
 object FormV2SubmissionValidator {
+    private const val AGE_MATCHES_DATE = "AGE_MATCHES_DATE"
     fun validate(
         template: FormTemplateV2,
         answers: List<FormAnswerV2>,
@@ -16,6 +18,7 @@ object FormV2SubmissionValidator {
         timeZone: TimeZone = TimeZone.getDefault(),
         existingDateAnswers: Map<String, String> = emptyMap(),
         onlyQuestionId: String? = null,
+        referenceSeconds: Long? = null,
     ): FormV2SubmissionValidationResult {
         val questions = template.questions.orEmpty()
         val duplicateQuestionId = questions.mapNotNull { it.id }
@@ -113,7 +116,15 @@ object FormV2SubmissionValidator {
                 submissionAnswers.add(formAnswer)
             }
         }
-        return FormV2SubmissionValidationResult.Success(submissionAnswers)
+
+        // Only visible questions are checked
+        return validateRules(
+            questions.filter { it.id in visibleQuestionIds },
+            answersById,
+            referenceSeconds ?: nowSeconds,
+            onlyQuestionId,
+        ) { question, answer -> dateSeconds(question, answer, existingDateAnswers, timeZone) }
+            ?: FormV2SubmissionValidationResult.Success(submissionAnswers)
     }
 
     private fun validateQuestion(question: FormTemplateQuestionV2): String? = when {
@@ -179,4 +190,56 @@ object FormV2SubmissionValidator {
             else -> null
         }
     }
+
+    private fun wholeYearsBetweenUtc(startSeconds: Long, endSeconds: Long): Int {
+        val utc = TimeZone.getTimeZone("UTC")
+        val start = Calendar.getInstance(utc).apply { timeInMillis = startSeconds * 1000 }
+        val end = Calendar.getInstance(utc).apply { timeInMillis = endSeconds * 1000 }
+        var years = end.get(Calendar.YEAR) - start.get(Calendar.YEAR)
+        val endMd = end.get(Calendar.MONTH) * 100 + end.get(Calendar.DAY_OF_MONTH)
+        val startMd = start.get(Calendar.MONTH) * 100 + start.get(Calendar.DAY_OF_MONTH)
+        if (endMd < startMd) years-- // handles 29 Feb → 1 Mar in non-leap years
+        return years
+    }
+
+    private fun validateRules(
+        visibleQuestions: List<FormTemplateQuestionV2>,
+        answersById: Map<String, FormAnswerV2>,
+        referenceSeconds: Long,
+        onlyQuestionId: String?,
+        dateSecondsOf: (FormTemplateQuestionV2, AnswerV2) -> Long?,
+    ): FormV2SubmissionValidationResult.Error? {
+        val questionsByUserId = visibleQuestions.filter { it.userQuestionId != null }.associateBy { it.userQuestionId }
+        for (question in visibleQuestions.sortedBy { it.order }) {
+            if (onlyQuestionId != null && question.id != onlyQuestionId) continue
+            for (rule in question.validationRules.orEmpty()) {
+                if (rule.type != AGE_MATCHES_DATE) continue
+                val age = answersById[question.id]?.answer?.numericAnswer?.toDouble() ?: continue
+                val dateQuestion = questionsByUserId[rule.otherUserQuestionId] ?: continue
+                val dateAnswer = answersById[dateQuestion.id]?.answer ?: continue
+                val birthSeconds = dateSecondsOf(dateQuestion, dateAnswer) ?: continue
+                val expected = wholeYearsBetweenUtc(birthSeconds, referenceSeconds)
+                if (abs(age - expected) > (rule.tolerance ?: 0)) {
+                    val message = rule.message?.takeIf { it.isNotBlank() }
+                        ?: "Age ${formatNumber(age)} does not match date of birth (expected $expected)."
+                    return FormV2SubmissionValidationResult.Error(question.id, message)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun dateSeconds(
+        question: FormTemplateQuestionV2,
+        answer: AnswerV2,
+        existingDateAnswers: Map<String, String>,
+        timeZone: TimeZone,
+    ): Long? {
+        val raw = answer.dateAnswer?.takeIf { it.isNotBlank() } ?: return null
+        return raw.takeIf { it == existingDateAnswers[question.id] }?.toLongOrNull()
+            ?: FormV2DateParser.dateToSeconds(raw, question.questionType, timeZone)
+    }
+
+    private fun formatNumber(value: Double): String =
+        if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
 }

@@ -9,6 +9,7 @@ import com.cradleplatform.neptune.model.MCOptionV2
 import com.cradleplatform.neptune.model.QRelationalEnum
 import com.cradleplatform.neptune.model.QuestionTypeEnum
 import com.cradleplatform.neptune.model.VisibleConditionV2
+import com.cradleplatform.neptune.model.ValidationRuleV2
 import com.google.gson.JsonParseException
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -122,4 +123,38 @@ internal class FormV2DraftTypeConvertersTest {
             )
         )
     )
+
+    private fun intakeTemplateJson(rulesField: String) = """
+        {
+          "id": "ft-v2-intake-v1", "version": 1, "dateCreated": 1700000000,
+          "classification": {"id": "class-1", "name": {"english": "Patient Intake"}},
+          "questions": [{
+            "id": "fq-v2-intake-age", "formTemplateId": "ft-v2-intake-v1", "questionType": "INTEGER",
+            "order": 0, "questionText": {"english": "Age"}, "required": true,
+            "userQuestionId": "patient_age"$rulesField
+          }]
+        }
+    """.trimIndent()
+
+    @Test
+    fun `template validation rules parse from the server shape and survive the cache`() {
+        val template = typeConverters.jsonToFormTemplateV2(intakeTemplateJson("""
+            , "validationRules": [{
+              "type": "AGE_MATCHES_DATE", "otherUserQuestionId": "patient_dob",
+              "tolerance": 0, "message": "Age does not match date of birth"
+            }]
+        """))
+
+        assertEquals(
+            listOf(ValidationRuleV2("AGE_MATCHES_DATE", "patient_dob", 0, "Age does not match date of birth")),
+            template.questions!!.single().validationRules
+        )
+        assertEquals(template, typeConverters.jsonToFormTemplateV2(typeConverters.formTemplateV2ToJson(template)))
+    }
+
+    @Test
+    fun `templates cached before validation rules existed read them as null`() {
+        val template = typeConverters.jsonToFormTemplateV2(intakeTemplateJson(""))
+        assertEquals(null, template.questions!!.single().validationRules)
+    }
 }
